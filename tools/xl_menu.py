@@ -1,12 +1,17 @@
-"""xl_menu.py - Global Settings section "DSP Usage Display" for HX Stomp XL 3.80.0.
+"""xl_menu.py - Global Settings sections for HX Stomp XL 3.80.0 (BPM Display & DSP Usage Display).
 
 Self-contained XL port of HXtra's Global Settings virtual-settings engine (wisemandenny, GPL-3.0) using the
 verified HX Stomp XL 3.80.0 addresses from stomp-dxl (fredbend, GPL-3.0).
 
-Adds one Global Settings category after Displays ("DSP Usage Display", 1 page):
-  - DSP Total         (ID 0xe4, container 107 bits 8..11):  On / Off
-  - DSP Edit Blocks   (ID 0xe3, container 107 bits 4..7):   On / Off
-  - DSP Model Browser (ID 0xe5, container 107 bits 12..15): On / Off
+Adds up to two Global Settings categories after Displays (each 1 page, 3 settings):
+  - BPM Display (container 106):
+      - Font Size    (ID 0xce, bits 0..3):   XL / L / M / S / Off (default L)
+      - Color        (ID 0xcf, bits 4..7):   White / Gray / Red / Orange / Yellow / Green / Cyan / Blue / Purple / Tempo
+      - Dot Position (ID 0xd0, bits 8..11):  Left / Right / Both / Off (default Left)
+  - DSP Usage Display (container 107):
+      - DSP Total         (ID 0xe4, bits 8..11):  On / Off
+      - DSP Edit Blocks   (ID 0xe3, bits 4..7):   On / Off
+      - DSP Model Browser (ID 0xe5, bits 12..15): On / Off
 """
 import os
 import struct
@@ -79,12 +84,32 @@ class Setting:
         return len(self.values) - 1
 
 
-TITLE = b'DSP Usage Display'
-ICON_NAME = b'Icon_Displays'
-DSP_SETTINGS = (
-    Setting('dsp_total', 0xe4, 107, 8, 4, b'Total\nDSP', (b'On', b'Off')),
-    Setting('dsp_blocks', 0xe3, 107, 4, 4, b'Blocks\nDSP Edit', (b'On', b'Off')),
-    Setting('dsp_browser', 0xe5, 107, 12, 4, b'Browser\nDSP Model', (b'On', b'Off')),
+@dataclass(frozen=True)
+class Section:
+    title: bytes
+    icon_name: bytes
+    settings: tuple
+
+
+BPM_SECTION = Section(
+    title=b'BPM Display',
+    icon_name=b'Icon_Tempo',
+    settings=(
+        Setting('bpm_font', 0xce, 106, 0, 4, b'Size\nFont', (b'XL', b'L', b'M', b'S', b'Off'), default=1),
+        Setting('bpm_color', 0xcf, 106, 4, 4, b'Color',
+                (b'White', b'Gray', b'Red', b'Orange', b'Yellow', b'Green', b'Cyan', b'Blue', b'Purple', b'Tempo')),
+        Setting('bpm_dot', 0xd0, 106, 8, 4, b'Position\nDot', (b'Left', b'Right', b'Both', b'Off')),
+    ),
+)
+
+DSP_SECTION = Section(
+    title=b'DSP Usage Display',
+    icon_name=b'Icon_Displays',
+    settings=(
+        Setting('dsp_total', 0xe4, 107, 8, 4, b'Total\nDSP', (b'On', b'Off')),
+        Setting('dsp_blocks', 0xe3, 107, 4, 4, b'Blocks\nDSP Edit', (b'On', b'Off')),
+        Setting('dsp_browser', 0xe5, 107, 12, 4, b'Browser\nDSP Model', (b'On', b'Off')),
+    ),
 )
 
 
@@ -148,21 +173,23 @@ def _cmp_imm(r, i):
     return 0x2800 | (r << 8) | i
 
 
-def _dispatch_cave(at, site, table, stub=None):
+def _dispatch_cave(at, site, tables, stub=None):
     _, reg, page, tab, tbb, exit_, generic = site
     stub = stub or generic
     a = Asm(at)
-    a.h(_cmp_imm(reg, 6))
-    a.b16('eq', 'mine6')
+    for cat in tables:
+        a.h(_cmp_imm(reg, cat))
+        a.b16('eq', f'mine{cat}')
     a.h(_cmp_imm(reg, 5))
     a.b16('hi', 'exit')
     a.bw(tbb)
     a.label('exit')
     a.bw(exit_)
-    a.label('mine6')
-    a.h(0x7ac0 | page)                      # ldrb page,[r0,#0xb]
-    a.movw_movt(tab, table)
-    a.bw(stub)
+    for cat, table in tables.items():
+        a.label(f'mine{cat}')
+        a.h(0x7ac0 | page)                  # ldrb page,[r0,#0xb]
+        a.movw_movt(tab, table)
+        a.bw(stub)
     return a.bytes()
 
 
@@ -228,9 +255,17 @@ def _assemble_menu_module(filename, inc):
         return m4asm.assemble_module(src, include=(d,))
 
 
-def add_dsp_menu(e0, segs, cave_va, cave_buf, e7, e8, log=print):
-    """Add Global Settings > DSP Usage Display to Entry 0 (via cave_buf) and Entries 7/8.
+def add_menu(e0, segs, cave_va, cave_buf, e7, e8, bpm=True, dsp_meter=True, log=print):
+    """Add enabled Global Settings sections (BPM Display and/or DSP Usage Display) to Entry 0 and Entries 7/8.
     Mutates e0 and cave_buf in place; returns updated (e7, e8)."""
+    sections = []
+    if bpm:
+        sections.append(BPM_SECTION)
+    if dsp_meter:
+        sections.append(DSP_SECTION)
+    if not sections:
+        return e7, e8
+
     if segs[6][3] != XL_BASE:
         raise SystemExit(f'xl_menu: Entry 0 base {segs[6][3]:#x} is not HX Stomp XL 3.80.0 ({XL_BASE:#x})')
 
@@ -259,6 +294,8 @@ def add_dsp_menu(e0, segs, cave_va, cave_buf, e7, e8, log=print):
         cave_buf.extend(b'\0' * (at - cave_va - len(cave_buf)) + data)
         return at
 
+    all_settings = [s for sec in sections for s in sec.settings]
+
     # 1. Virtual settings engine (virtual_settings_xl.s)
     tramps = {}
     for name, (fn, prologue) in VIRTUAL_HOOKS.items():
@@ -268,56 +305,70 @@ def add_dsp_menu(e0, segs, cave_va, cave_buf, e7, e8, log=print):
             tramp = prologue + pa.thumb_bw(tramp_at + len(prologue), fn + len(prologue))
             tramps[name] = cave_add(tramp)
 
-    v_code, v_sym = _assemble_menu_module('virtual_settings_xl.s', {'virtual.inc': _virtual_inc(DSP_SETTINGS, tramps)})
+    v_code, v_sym = _assemble_menu_module('virtual_settings_xl.s', {'virtual.inc': _virtual_inc(all_settings, tramps)})
     v_at = cave_add(v_code)
     for name, (fn, prologue) in VIRTUAL_HOOKS.items():
         target = v_at + v_sym[f'virt_{name}']
         patch = pa.thumb_bw(fn, target) + b'\x00\xbf' * ((len(prologue) - 4) // 2)
         put(fn, patch, prologue, f'virtual settings hook {name}')
 
-    # 2. Category icon in Entry 7 / Entry 8 (lit + dimmed strip copies of Icon_Displays)
+    # 2. Category strip icons in Entry 7 / Entry 8 (lit + dimmed copies per section)
     image_store.check(e7, e8)
     e7_names = image_store.names(e7)
-    if ICON_NAME not in e7_names:
-        raise SystemExit(f'xl_menu: {ICON_NAME!r} not found in Entry 7')
-    icon_idx = e7_names.index(ICON_NAME)
-    im = image_store.image_at(e7, e8, icon_idx)
-    if im.bpp != 16:
-        raise SystemExit(f'xl_menu: image {icon_idx:#x} is {im.bpp} bpp, not 16')
-    pixels = bytes(e8[im.offset:im.offset + im.length])
-    pk = image_store.peak(pixels)
-    pixels, w, h = image_store.trimmed(pixels, im.width, im.height)
-    nw, nh = round(w * STRIP_SCALE), round(h * STRIP_SCALE)
-    lit_px = image_store.resized(image_store.scaled(pixels, 1 / pk), w, h, nw, nh)
-    dim_px = image_store.scaled(lit_px, STRIP_DIMMED)
-
-    rec_base = bytes(e7[image_store.record_at(e7, icon_idx):image_store.record_at(e7, icon_idx) + image_store.RECORD])
     n7 = struct.unpack_from('<I', e7, 0x18)[0]
     n8 = struct.unpack_from('<I', e8, 8)[0]
-    new_recs = []
-    for k, _ in enumerate((lit_px, dim_px)):
-        rec = bytearray(rec_base)
-        item = n8 + k
-        for word, val in ((2, item), (3, item), (5, nh), (6, nw), (9, item)):
-            struct.pack_into('<I', rec, 4 * word, val)
-        new_recs.append(bytes(rec))
-    lit_idx, dim_idx = n7, n7 + 1
-    e8 = image_store.append_items(e8, [lit_px, dim_px])
+    new_items, new_recs = [], []
+    sec_icons = []
+    sec_strip = []
+    for sec in sections:
+        if sec.icon_name not in e7_names:
+            raise SystemExit(f'xl_menu: {sec.icon_name!r} not found in Entry 7')
+        icon_idx = e7_names.index(sec.icon_name)
+        sec_icons.append(icon_idx)
+        im = image_store.image_at(e7, e8, icon_idx)
+        if im.bpp != 16:
+            raise SystemExit(f'xl_menu: image {icon_idx:#x} is {im.bpp} bpp, not 16')
+        pixels = bytes(e8[im.offset:im.offset + im.length])
+        pk = image_store.peak(pixels)
+        pixels, w, h = image_store.trimmed(pixels, im.width, im.height)
+        nw, nh = round(w * STRIP_SCALE), round(h * STRIP_SCALE)
+        lit_px = image_store.resized(image_store.scaled(pixels, 1 / pk), w, h, nw, nh)
+        dim_px = image_store.scaled(lit_px, STRIP_DIMMED)
+        rec_base = bytes(e7[image_store.record_at(e7, icon_idx):image_store.record_at(e7, icon_idx) + image_store.RECORD])
+        lit_idx = n7 + len(new_recs)
+        dim_idx = lit_idx + 1
+        for px in (lit_px, dim_px):
+            item = n8 + len(new_items)
+            new_items.append(px)
+            rec = bytearray(rec_base)
+            for word, val in ((2, item), (3, item), (5, nh), (6, nw), (9, item)):
+                struct.pack_into('<I', rec, 4 * word, val)
+            new_recs.append(bytes(rec))
+        sec_strip.append((dim_idx, lit_idx, nw))
+
+    e8 = image_store.append_items(e8, new_items)
     e7 = image_store.append_records(e7, new_recs)
     if len(e7) > E7_MAX or len(e8) > E8_MAX:
         raise SystemExit('xl_menu: Entry 7 or Entry 8 exceeds partition size')
 
-    # 3. Category arrays (pages, vals, names) extended from 6 -> 7 entries
+    # 3. Category arrays (pages, vals, names) extended from 6 -> 6 + len(sections)
     expect(TEXT_FN, TEXT_FN_STOCK, 'value-text function')
     expect(NAV_CMP, NAV_CMP_STOCK, 'category navigation cmp')
     expect(NAV_WRAP, NAV_WRAP_STOCK, 'category navigation wrap')
     for site in SITES.values():
         expect(site[0], bytes([5, 0x2b if site[1] == 3 else 0x2c]), 'category dispatch')
 
-    title_va = cave_add(TITLE + b'\0')
-    mine = [(s.vid, s) for s in DSP_SETTINGS]
-    mine += [(EMPTY_SLOT, None)] * (-len(mine) % 3)
-    added = {'names': [title_va], 'vals': [icon_idx], 'pages': [len(mine) // 3]}
+    padded_secs = []
+    for sec in sections:
+        mine = [(s.vid, s) for s in sec.settings]
+        mine += [(EMPTY_SLOT, None)] * (-len(mine) % 3)
+        padded_secs.append((sec, mine))
+
+    added = {
+        'names': [cave_add(sec.title + b'\0') for sec, _ in padded_secs],
+        'vals': sec_icons,
+        'pages': [len(mine) // 3 for _, mine in padded_secs],
+    }
     for key, (stock, lits) in ARRAYS.items():
         for lit in lits:
             expect(lit, struct.pack('<I', stock), f'category array literal {key}')
@@ -326,22 +377,26 @@ def add_dsp_menu(e0, segs, cave_va, cave_buf, e7, e8, log=print):
         for lit in lits:
             put(lit, struct.pack('<I', arr_va), struct.pack('<I', stock), f'category array {key}')
 
-    page_tab_va = cave_add(b''.join(struct.pack('<H', pid) for pid, _ in mine))
+    page_tables = {
+        6 + i: cave_add(b''.join(struct.pack('<H', pid) for pid, _ in mine))
+        for i, (_, mine) in enumerate(padded_secs)
+    }
     values = {
         s.vid: (cave_add(b''.join(v.ljust(VALUE_LEN, b'\0') for v in s.values)), s.max, s.default)
-        for s in DSP_SETTINGS
+        for s in all_settings
     }
 
-    # 4. Navigation (6 -> 7 categories) and carousel icon strip (strip_xl.s)
-    put(NAV_CMP, bytes([6, 0x2b]), NAV_CMP_STOCK, 'category navigation cmp')
-    put(NAV_WRAP, bytes([6, 0x21]), NAV_WRAP_STOCK, 'category navigation wrap')
+    # 4. Navigation and carousel icon strip (strip_xl.s)
+    last_cat = 5 + len(sections)
+    put(NAV_CMP, bytes([last_cat, 0x2b]), NAV_CMP_STOCK, 'category navigation cmp')
+    put(NAV_WRAP, bytes([last_cat, 0x21]), NAV_WRAP_STOCK, 'category navigation wrap')
 
     for at, (stock_bytes, _) in STRIP_LOOPS.items():
         expect(at, stock_bytes, 'icon strip loop')
     stock_strip = [(u32(STRIP_DIM + 4 * i), u32(STRIP_LIT + 4 * i)) for i in range(6)]
     widths = [image_store.image_at(e7, e8, dim).width for dim, _ in stock_strip]
     centres = [2 * u32(STRIP_X + 4 * i) + w_ for i, w_ in enumerate(widths)]
-    cats = [(dim, lit, w_) for (dim, lit), w_ in zip(stock_strip, widths)] + [(dim_idx, lit_idx, nw)]
+    cats = [(dim, lit, w_) for (dim, lit), w_ in zip(stock_strip, widths)] + sec_strip
     s_code, s_sym = _assemble_menu_module('strip_xl.s', {'strip.inc': _strip_inc(cats, centres)})
     s_at = cave_add(s_code)
     strip_fn = s_at + s_sym['strip_update']
@@ -356,7 +411,7 @@ def add_dsp_menu(e0, segs, cave_va, cave_buf, e7, e8, log=print):
     # 5. Category dispatch caves and value-text cave
     for name, site in SITES.items():
         stub = (v_at + v_sym[f'virt_{name}']) if name in ('turn', 'click') else None
-        cave = _dispatch_cave(cave_next(), site, page_tab_va, stub)
+        cave = _dispatch_cave(cave_next(), site, page_tables, stub)
         target = cave_add(cave)
         put(site[0], pa.thumb_bw(site[0], target), read(site[0], 4), f'category dispatch {name}')
 
@@ -365,5 +420,6 @@ def add_dsp_menu(e0, segs, cave_va, cave_buf, e7, e8, log=print):
     cave_add(tc)
     put(TEXT_FN, pa.thumb_bw(TEXT_FN, tc_at), TEXT_FN_STOCK, 'value-text function')
 
-    log(f'[+] XL Global Settings: section "{TITLE.decode()}" ({", ".join(s.key for s in DSP_SETTINGS)})')
+    sec_desc = ', '.join(f'"{s.title.decode()}"' for s in sections)
+    log(f'[+] XL Global Settings: {sec_desc} ({len(all_settings)} settings)')
     return e7, e8

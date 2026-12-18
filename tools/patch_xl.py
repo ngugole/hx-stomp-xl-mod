@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """patch_xl.py - apply HX Stomp XL 3.80.0 enhancements to an L6IA image or .hxf:
   - NAM A2 Lite UI polish (red Amp style, clean Model 1..128/Empty & slider, High Cut kHz/Off)
-  - DSP Usage Display (Edit view blocks %, used/75 total, model browser costs + Global Settings section + USB guard)
+  - DSP Usage Display (Edit view blocks %, used/75 total, model browser costs + Global Settings section)
+  - BPM Display (top-left tempo text + synced beat dot + Global Settings > BPM Display section)
   - Real Block Names (real-world gear names in Table 2 & browser lists, 100% preset-compatible)
 
 usage: python3 tools/patch_xl.py <in.l6ia|.hxf> <out.l6ia|.hxf> [--donor stock.hxf]
-                                 [--no-nam-ui] [--no-dsp-meter] [--no-real-names]
+                                 [--no-nam-ui] [--no-dsp-meter] [--no-bpm] [--no-real-names]
 """
 import argparse
 import os
@@ -40,10 +41,19 @@ DM_BROWSER_PAINT_LIT = (0x28d99ab4, 0x28dc7f11)
 DM_NAMES_X = (0x28d93722, bytes([0x2c, 0x23]), bytes([0x3c, 0x23]))  # movs r3, #0x2c -> #0x3c
 DM_EDIT_NAME_FIT = (0x28dc50d6, 0x28d99534)
 
-# --- Virtual settings guard (src/m4/vs_guard_xl.s): protects container 107 from HX Edit ---
+# --- BPM Display (src/m4/bpm_xl.s, verified in BPM_XL_MAP.md) ---
+BPM_CTOR_CALL = (0x28d99834, 0x28dccb98)                    # bl main_view_ctor
+BPM_PAINT_LIT = (0x28d99a44, 0x28dcc98d)                    # main view paint literal
+BPM_STORE_CALLS = (0x28e258be, 0x28e25d62, 0x28e25ffa)      # bl 0x28e25504 (settings store write)
+BPM_TAP_LED_READS = (0x28d9f044, 0x28dd7cca)                # bl 0x28e25c70 after movs r0, #26
+BPM_TAP_CORE = (0x28d9eed4, bytes.fromhex('10b586b0'))      # push {r4, lr}; sub sp, #0x18
+BPM_LED_SEND = (0x28d9bc64, bytes.fromhex('00b5234b'))      # push {lr}; ldr r3, [pc, #0x8c]
+BPM_LED_SEND_LIT = (0x28d9bcf4, 0x281ca1cc)
+
+# --- Virtual settings guard (src/m4/vs_guard_xl.s): protects containers 106 & 107 from HX Edit ---
 VG_USB_CALL = (0x28e2238a, 0x28df00dc)
 VG_RESET_CALL = (0x28dd4db6, 0x28e26754)
-VG_LED_TICK_CALL = (0x28dbb0a6, 0x28e2aee0)
+LED_TICK_CALL = (0x28dbb0a6, 0x28e2aee0)                    # shared LED task 1 ms sleep
 
 
 def bl(src, dst):
@@ -88,9 +98,21 @@ def nam_ui_entry3(e3):
     return bytes(e3)
 
 
-def patch_xl(l6ia_bytes, nam_ui=True, dsp_meter=True, real_names=True, log=print):
+def _led_tick_stub(at, handlers):
+    """Wrap LED task 1 ms sleep (0x28e2aee0): calls sleep(r0), then each handler in order, preserving r0/r1."""
+    a = xl_menu.Asm(at)
+    a.h(0xb530)                             # push {r4, r5, lr}
+    a.bl(LED_TICK_CALL[1])                  # bl 0x28e2aee0 (sleep)
+    a.h(0x4604, 0x460d)                     # mov r4, r0; mov r5, r1
+    for h in handlers:
+        a.bl(h)
+    a.h(0x4620, 0x4629, 0xbd30)             # mov r0, r4; mov r1, r5; pop {r4, r5, pc}
+    return a.bytes()
+
+
+def patch_xl(l6ia_bytes, nam_ui=True, dsp_meter=True, bpm=True, real_names=True, log=print):
     """Apply selected HX Stomp XL features to l6ia_bytes and return updated L6IA bytes."""
-    if not (nam_ui or dsp_meter or real_names):
+    if not (nam_ui or dsp_meter or bpm or real_names):
         return l6ia_bytes
 
     e0 = bytearray(pa.get_entry_swapped(l6ia_bytes, 0))
@@ -109,32 +131,50 @@ def patch_xl(l6ia_bytes, nam_ui=True, dsp_meter=True, real_names=True, log=print
         o = pa._e0_vaddr_to_foff(segs, va, n)
         return bytes(e0[o:o + n])
 
-    def put(va, data, stock_bytes, what):
+    def expect(va, stock_bytes, what):
         got = vread(va, len(stock_bytes))
         if got != stock_bytes:
             raise SystemExit(f'patch_xl: {what} at {va:#x} is {got.hex()}, not stock {stock_bytes.hex()}')
+
+    def put(va, data, stock_bytes, what):
+        expect(va, stock_bytes, what)
         o = pa._e0_vaddr_to_foff(segs, va, len(data))
         e0[o:o + len(data)] = data
 
+    def cave_next(align=4):
+        return cave_va + len(cave_buf) + (-len(cave_buf)) % align
+
+    def cave_add(data, align=4):
+        at = cave_next(align)
+        cave_buf.extend(b'\0' * (at - cave_va - len(cave_buf)) + data)
+        return at
+
     def add_module(filename):
         code, syms = m4asm.assemble_module(os.path.join(M4_DIR, filename))
-        pad = (-len(cave_buf)) & 3
-        cave_buf.extend(b'\0' * pad)
-        base = cave_va + len(cave_buf)
-        cave_buf.extend(code)
+        base = cave_add(code)
         return base, {k: base + v for k, v in syms.items()}
 
     entries = {}
     e3_raw = pa.get_entry_swapped(l6ia_bytes, 3)
+    led_tick_handlers = []
 
-    # 1. DSP Usage Display + Global Settings section + USB guard (first in cave so virtual.inc trampolines stay invariant)
-    if dsp_meter:
+    # 1. Global Settings sections + USB guard (first in cave so virtual.inc trampolines depend only on (bpm, dsp_meter))
+    if dsp_meter or bpm:
         e7 = pa.get_entry_swapped(l6ia_bytes, 7)
         e8 = pa.get_entry_swapped(l6ia_bytes, 8)
-        e7, e8 = xl_menu.add_dsp_menu(e0, segs, cave_va, cave_buf, e7, e8, log=log)
+        e7, e8 = xl_menu.add_menu(e0, segs, cave_va, cave_buf, e7, e8, bpm=bpm, dsp_meter=dsp_meter, log=log)
         entries[7] = e7
         entries[8] = e8
 
+        _, vg_addr = add_module('vs_guard_xl.s')
+        put(VG_USB_CALL[0], bl(VG_USB_CALL[0], vg_addr['vg_usb']),
+            bl(VG_USB_CALL[0], VG_USB_CALL[1]), 'USB Global Settings write')
+        put(VG_RESET_CALL[0], bl(VG_RESET_CALL[0], vg_addr['vg_menu_reset']),
+            bl(VG_RESET_CALL[0], VG_RESET_CALL[1]), 'Global Settings menu reset')
+        led_tick_handlers.append(vg_addr['vg_tick'])
+
+    # 2. DSP Usage Display
+    if dsp_meter:
         _, dm_addr = add_module('dsp_meter_xl.s')
         put(DM_EDIT_PAINT_LIT[0], struct.pack('<I', dm_addr['dm_edit_paint'] | 1),
             struct.pack('<I', DM_EDIT_PAINT_LIT[1]), 'Edit view paint pointer')
@@ -143,17 +183,37 @@ def patch_xl(l6ia_bytes, nam_ui=True, dsp_meter=True, real_names=True, log=print
         put(DM_NAMES_X[0], DM_NAMES_X[2], DM_NAMES_X[1], 'Model browser name X offset')
         put(DM_EDIT_NAME_FIT[0], bl(DM_EDIT_NAME_FIT[0], dm_addr['dm_name_fit']),
             bl(DM_EDIT_NAME_FIT[0], DM_EDIT_NAME_FIT[1]), 'Edit view preset name fit')
+        log('[+] XL DSP Usage Display: Edit view blocks & used/75 total, browser costs')
 
-        _, vg_addr = add_module('vs_guard_xl.s')
-        put(VG_USB_CALL[0], bl(VG_USB_CALL[0], vg_addr['vg_usb']),
-            bl(VG_USB_CALL[0], VG_USB_CALL[1]), 'USB Global Settings write')
-        put(VG_RESET_CALL[0], bl(VG_RESET_CALL[0], vg_addr['vg_menu_reset']),
-            bl(VG_RESET_CALL[0], VG_RESET_CALL[1]), 'Global Settings menu reset')
-        put(VG_LED_TICK_CALL[0], bl(VG_LED_TICK_CALL[0], vg_addr['vg_led_tick']),
-            bl(VG_LED_TICK_CALL[0], VG_LED_TICK_CALL[1]), 'LED task tick sleep')
-        log('[+] XL DSP Usage Display: Edit view blocks & used/75 total, browser costs, Global Settings guard')
+    # 3. BPM Display
+    if bpm:
+        _, bpm_addr = add_module('bpm_xl.s')
+        put(BPM_CTOR_CALL[0], bl(BPM_CTOR_CALL[0], bpm_addr['bpm_ctor_wrap']),
+            bl(BPM_CTOR_CALL[0], BPM_CTOR_CALL[1]), 'Main view constructor call')
+        put(BPM_PAINT_LIT[0], struct.pack('<I', bpm_addr['bpm_paint_wrap'] | 1),
+            struct.pack('<I', BPM_PAINT_LIT[1]), 'Main view paint literal')
+        for a in BPM_STORE_CALLS:
+            put(a, bl(a, bpm_addr['bpm_store_wrap']), bl(a, 0x28e25504), 'Settings store write call')
+        for a in BPM_TAP_LED_READS:
+            expect(a - 2, bytes([26, 0x20]), 'Tap Tempo LED ID load')
+            put(a, bl(a, bpm_addr['bpm_tapled_wrap']), bl(a, 0x28e25c70), 'Tap Tempo LED GET_VALUE call')
+        put(BPM_TAP_CORE[0], pa.thumb_bw(BPM_TAP_CORE[0], bpm_addr['bpm_tap_wrap']),
+            BPM_TAP_CORE[1], 'Tap tempo core entry')
+        expect(BPM_LED_SEND_LIT[0], struct.pack('<I', BPM_LED_SEND_LIT[1]), 'LED send literal')
+        put(BPM_LED_SEND[0], pa.thumb_bw(BPM_LED_SEND[0], bpm_addr['bpm_ledsend']),
+            BPM_LED_SEND[1], 'LED send entry')
+        led_tick_handlers.append(bpm_addr['bpm_tick'])
+        log('[+] XL BPM Display: top-left tempo text, synced beat dot, Global Settings > BPM Display')
 
-    # 2. NAM A2 Lite UI polish
+    # Shared LED task 1 ms sleep hook (for vs_guard and/or bpm_tick)
+    if led_tick_handlers:
+        stub_at = cave_next()
+        stub = _led_tick_stub(stub_at, led_tick_handlers)
+        cave_add(stub)
+        put(LED_TICK_CALL[0], bl(LED_TICK_CALL[0], stub_at),
+            bl(LED_TICK_CALL[0], LED_TICK_CALL[1]), 'LED task tick sleep')
+
+    # 4. NAM A2 Lite UI polish
     if nam_ui:
         if b'HD2_DistNAMLite' not in e3_raw:
             raise SystemExit('patch_xl: HD2_DistNAMLite not found in Entry 3 (add NAM A2 Lite first)')
@@ -172,7 +232,7 @@ def patch_xl(l6ia_bytes, nam_ui=True, dsp_meter=True, real_names=True, log=print
             put(a, bl(a, nam_addr['nam_slider_pos']), bl(a, 0x28e04340), 'NAM slider normalizer')
         log('[+] XL NAM UI: red Amp style (chain, header, knobs, LED), Model 1..128/Empty & slider, High Cut kHz/Off')
 
-    # 3. Real Block Names
+    # 5. Real Block Names
     if real_names:
         rn_pairs, rn_browser = real_names_xl.apply_real_names(e0, e3_raw)
         log(f'[+] XL Real Block Names: {len(rn_pairs)} models ({rn_browser} browser items) renamed')
@@ -201,10 +261,12 @@ def main():
     ap.add_argument('--donor', help='stock .hxf when input is .l6ia and output is .hxf')
     ap.add_argument('--no-nam-ui', action='store_true', help='skip NAM A2 Lite red Amp UI & knob formatting')
     ap.add_argument('--no-dsp-meter', action='store_true', help='skip DSP Usage Display & Global Settings section')
+    ap.add_argument('--no-bpm', action='store_true', help='skip BPM Display & Global Settings section')
     ap.add_argument('--no-real-names', action='store_true', help='skip Real Block Names')
     a = ap.parse_args()
     data, is_hxf = pa.load_l6ia_from_any(a.input)
-    out = patch_xl(data, nam_ui=not a.no_nam_ui, dsp_meter=not a.no_dsp_meter, real_names=not a.no_real_names)
+    out = patch_xl(data, nam_ui=not a.no_nam_ui, dsp_meter=not a.no_dsp_meter,
+                   bpm=not a.no_bpm, real_names=not a.no_real_names)
     pa.save_l6ia_to_any(out, a.output, donor_hxf=a.input if is_hxf else a.donor)
     print(f'[+] Wrote {a.output}')
 

@@ -292,6 +292,8 @@
         <small>Red Amp icon, header, knob accents and LED; clean Model 1–128 / Empty (normalized slider) and High Cut 2.0–20.0 kHz / Off.</small></span></label>
       <label><input type="checkbox" id="optDspMeter" checked><span><b>DSP Usage Display</b>
         <small>Per-block DSP % in Edit view, used/75 total, model browser costs, plus a dedicated Global Settings › DSP Usage Display section (protected from HX Edit).</small></span></label>
+      <label><input type="checkbox" id="optBpm" checked><span><b>BPM Display</b>
+        <small>Tempo at the top left of the Home screen with an optional beat dot synced to TAP, plus Global Settings › BPM Display (Font Size, Color, Dot Position).</small></span></label>
       <label><input type="checkbox" id="optRealNames" checked><span><b>Real Block Names</b>
         <small>Renames amps, pedals and cabs to the real-world gear they are based on. 100% preset-compatible.</small></span></label>
     </div>
@@ -717,6 +719,7 @@ var LANG_NAMES = {
       var opts = {
         namUi: $("optNamUi").checked,
         dspMeter: $("optDspMeter").checked,
+        bpm: $("optBpm").checked,
         realNames: $("optRealNames").checked,
       };
       worker.postMessage({ stock: buf, opts: opts }, [buf]);

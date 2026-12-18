@@ -43,7 +43,8 @@ def test_xl_m4_modules_assemble():
     expected = {
         "nam_ui_xl.s": ("nam_slot", "nam_slot_rebuild", "nam_bcat_rec", "nam_ir_hdr", "nam_format", "nam_slider_pos"),
         "dsp_meter_xl.s": ("dm_edit_paint", "dm_browser_paint", "dm_name_fit", "dm_read_settings", "dm_digits"),
-        "vs_guard_xl.s": ("vg_led_tick", "vg_tick", "vg_usb", "vg_menu_reset"),
+        "bpm_xl.s": ("bpm_ctor_wrap", "bpm_paint_wrap", "bpm_store_wrap", "bpm_tapled_wrap", "bpm_tap_wrap", "bpm_ledsend", "bpm_tick"),
+        "vs_guard_xl.s": ("vg_tick", "vg_usb", "vg_menu_reset"),
     }
     for name, syms_need in expected.items():
         code, syms = m4asm.assemble_module(str(M4_DIR / name))
@@ -289,25 +290,28 @@ def test_vs_guard_emulation():
     at = 0x28e48000
     code, sym = m4asm.assemble_module(str(M4_DIR / "vs_guard_xl.s"))
     stack, ret = 0x2001f000, 0x30000000
-    rec = 0x28461654 + 107 * 40
+    rec106 = 0x28461654 + 106 * 40
+    rec107 = 0x28461654 + 107 * 40
     dirty = 0x2846164d
-    usb_fn, reset_fn, mlock, munlock, sleep_fn = 0x28df00dc, 0x28e26754, 0x28e2ae80, 0x28e2aef8, 0x28e2aee0
+    usb_fn, reset_fn, mlock, munlock = 0x28df00dc, 0x28e26754, 0x28e2ae80, 0x28e2aef8
 
     u = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
     for base, size in ((0x28d00000, 0x200000), (0x28400000, 0x100000), (0x20000000, 0x20000), (ret, 0x1000)):
         u.mem_map(base, size)
     u.mem_write(at, code)
-    for stub in (usb_fn, reset_fn, mlock, munlock, sleep_fn):
+    for stub in (usb_fn, reset_fn, mlock, munlock):
         u.mem_write(stub, b"\x70\x47")
     u.mem_write(ret, b"\x00\xbf")
 
     def hook(uc, addr, size, _):
         if addr == usb_fn:
-            # Simulate HX Edit clobbering container 107 back to float 1.0f
-            uc.mem_write(rec + 8, struct.pack("<II", 3, 0x3f800000))
+            # Simulate HX Edit clobbering containers 106 & 107 back to float 1.0f
+            uc.mem_write(rec106 + 8, struct.pack("<II", 3, 0x3f800000))
+            uc.mem_write(rec107 + 8, struct.pack("<II", 3, 0x3f800000))
             uc.reg_write(UC_ARM_REG_R0, 0)
         elif addr == reset_fn:
-            uc.mem_write(rec + 8, struct.pack("<II", 3, 0x3f800000))
+            uc.mem_write(rec106 + 8, struct.pack("<II", 3, 0x3f800000))
+            uc.mem_write(rec107 + 8, struct.pack("<II", 3, 0x3f800000))
 
     u.hook_add(UC_HOOK_CODE, hook, begin=0x28d00000, end=0x28efffff)
 
@@ -318,22 +322,165 @@ def test_vs_guard_emulation():
         u.emu_start((at + sym[fn]) | 1, ret, count=20000)
         return u.reg_read(UC_ARM_REG_R0)
 
-    # Set container 107 to int 0x110 (e.g. Total Off, Blocks Off)
-    u.mem_write(rec + 8, struct.pack("<II", 2, 0x110))
+    # Set both containers (106 = BPM, 107 = DSP) to ints
+    u.mem_write(rec106 + 8, struct.pack("<II", 2, 0x231))
+    u.mem_write(rec107 + 8, struct.pack("<II", 2, 0x110))
     u.mem_write(dirty, b"\x00")
     assert call("vg_usb") == 0
-    assert struct.unpack("<II", u.mem_read(rec + 8, 8)) == (2, 0x110)
+    assert struct.unpack("<II", u.mem_read(rec106 + 8, 8)) == (2, 0x231)
+    assert struct.unpack("<II", u.mem_read(rec107 + 8, 8)) == (2, 0x110)
     assert u.mem_read(dirty, 1) == b"\x01"
 
-    # Tick notes value; external clobber is restored on next tick
+    # Tick notes values; external clobber of both is restored on next tick
     u.mem_write(dirty, b"\x00")
-    call("vg_led_tick", 1000)
-    u.mem_write(rec + 8, struct.pack("<II", 3, 0x3f800000))
-    call("vg_led_tick", 1000)
-    assert struct.unpack("<II", u.mem_read(rec + 8, 8)) == (2, 0x110)
+    call("vg_tick")
+    u.mem_write(rec106 + 8, struct.pack("<II", 3, 0x3f800000))
+    u.mem_write(rec107 + 8, struct.pack("<II", 3, 0x3f800000))
+    call("vg_tick")
+    assert struct.unpack("<II", u.mem_read(rec106 + 8, 8)) == (2, 0x231)
+    assert struct.unpack("<II", u.mem_read(rec107 + 8, 8)) == (2, 0x110)
     assert u.mem_read(dirty, 1) == b"\x01"
 
-    # Menu reset clears container 107 and does NOT restore it on subsequent ticks
+    # Menu reset clears both containers and does NOT restore them on subsequent ticks
     call("vg_menu_reset")
-    call("vg_led_tick", 1000)
-    assert struct.unpack("<II", u.mem_read(rec + 8, 8)) == (3, 0x3f800000)
+    call("vg_tick")
+    assert struct.unpack("<II", u.mem_read(rec106 + 8, 8)) == (3, 0x3f800000)
+    assert struct.unpack("<II", u.mem_read(rec107 + 8, 8)) == (3, 0x3f800000)
+
+
+@pytest.mark.skipif(not _has_clang_or_cache(), reason="clang and HX_M4_CACHE unavailable")
+def test_bpm_emulation():
+    pytest.importorskip("unicorn")
+    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE
+    from unicorn.arm_const import (
+        UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
+        UC_ARM_REG_SP, UC_ARM_REG_LR,
+    )
+
+    at = 0x28e49000
+    code, sym = m4asm.assemble_module(str(M4_DIR / "bpm_xl.s"))
+    stack, ret = 0x2001f000, 0x30000000
+    fs_funcs = 0x28128d6c
+    stubs = {
+        0x28dccb98: "HOME_CTOR", 0x28dcc98c: "HOME_PAINT", 0x28e25504: "STORE_WRITE",
+        0x28e25c70: "GET_VALUE", 0x28dbb630: "REPAINT", 0x28da93ac: "CLOCK",
+        0x28d994cc: "EXTRNL", 0x28d9bc68: "LEDSEND_CONT",
+        0x28e2ad40: "WLOCK", 0x28e2adf0: "WUNLOCK",
+        0x28e2b008: "T_INIT", 0x28e2af00: "T_POS", 0x28e2ade8: "T_ANCHOR",
+        0x28e2ae40: "T_FONT", 0x28e2ae78: "T_COLOUR", 0x28e2adc8: "T_SETTEXT",
+        0x28e2ae88: "T_VIS", 0x28e2aef0: "T_ERASE", 0x28e2ae38: "T_DRAW",
+        0x28e2aea0: "R_INIT", 0x28e2afd0: "R_ANCHOR", 0x28e2aeb8: "R_POS",
+        0x28e2aed0: "R_SIZE", 0x28e2ad90: "R_COLOUR", 0x28e2afc0: "R_VIS",
+        0x28e2ad98: "R_ERASE", 0x28e2ae10: "R_DRAW",
+    }
+    st = {"sel": 1, "g": 0.0, "p": 120.0, "ext": 0, "tap_led": 0, "virt": {}, "calls": [], "ledsend": None}
+
+    u = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+    for base, size in ((0x28d00000, 0x200000), (0x28100000, 0x100000), (0x20000000, 0x20000),
+                       (ret, 0x1000), (0xe000e000, 0x1000)):
+        u.mem_map(base, size)
+    u.mem_write(0xe000ed88, struct.pack("<I", 0x00f00000))  # enable VFP CP10/CP11
+    u.mem_write(at, code)
+    for a in stubs:
+        u.mem_write(a, b"\x70\x47")
+    # LEDSEND_CONT pops the lr that bpm_ledsend pushed (`pop {pc}`)
+    u.mem_write(0x28d9bc68, b"\x00\xbd")
+    u.mem_write(ret, b"\x00\xbf")
+
+    def hook(uc, addr, size, _):
+        name = stubs.get(addr)
+        if not name:
+            return
+        r0, r1, r2, r3 = (uc.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3))
+        st["calls"].append((name, r0, r1, r2, r3))
+        if name == "GET_VALUE":
+            if r0 == 14:
+                uc.mem_write(r1 + 4, struct.pack("<I", st["sel"]))
+                uc.reg_write(UC_ARM_REG_R0, 0)
+            elif r0 == 15:
+                uc.mem_write(r1 + 4, struct.pack("<f", st["g"]))
+                uc.reg_write(UC_ARM_REG_R0, 0)
+            elif r0 == 16:
+                uc.mem_write(r1 + 4, struct.pack("<f", st["p"]))
+                uc.reg_write(UC_ARM_REG_R0, 0)
+            elif r0 == 26:
+                uc.mem_write(r1 + 4, struct.pack("<I", st["tap_led"]))
+                uc.reg_write(UC_ARM_REG_R0, 0)
+            elif r0 in st["virt"]:
+                uc.mem_write(r1 + 4, struct.pack("<I", st["virt"][r0]))
+                uc.reg_write(UC_ARM_REG_R0, 0)
+            else:
+                uc.reg_write(UC_ARM_REG_R0, 0xfffffffd)
+        elif name == "EXTRNL":
+            uc.reg_write(UC_ARM_REG_R0, st["ext"])
+        elif name == "HOME_PAINT":
+            uc.reg_write(UC_ARM_REG_R0, 0x55)
+        elif name == "LEDSEND_CONT":
+            st["ledsend"] = (r0, r1, r3)
+
+    u.hook_add(UC_HOOK_CODE, hook, begin=0x28d00000, end=0x28efffff)
+
+    def call(fn, *args):
+        st["calls"].clear()
+        for r, v in zip((UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3), args):
+            u.reg_write(r, v)
+        u.reg_write(UC_ARM_REG_SP, stack)
+        u.reg_write(UC_ARM_REG_LR, ret | 1)
+        u.emu_start((at + sym[fn]) | 1, ret, count=500000)
+        return u.reg_read(UC_ARM_REG_R0)
+
+    def fmt(font=5):
+        call("bpm_format", font)
+        return bytes(u.mem_read(at + sym["bpm_text"], 16)).split(b"\0", 1)[0].decode("ascii")
+
+    # 1. Tempo formatting & beat period calculation
+    assert fmt(5) == "120"
+    assert struct.unpack("<I", u.mem_read(at + sym["bpm_data"] + 16, 4))[0] == 500
+    st["p"] = 99.5
+    assert fmt(5) == "100"
+    st["p"] = 60.4
+    assert fmt(5) == "60"
+    st["sel"], st["g"] = 2, 141.6
+    assert fmt(5) == "142"
+    st["ext"] = 1
+    assert fmt(5) == "142 X"
+    assert fmt(4) == "142"  # font 4 (35 Bold) is digit-only
+    st["ext"], st["g"] = 0, 0.0
+    assert fmt(5) == "--"
+    assert fmt(4) == ""
+
+    # 2. Construct & paint (hidden before SHOW_MS, drawn after SHOW_MS)
+    st["sel"], st["p"] = 1, 120.0
+    call("bpm_ctor_wrap", 0x20011000)
+    assert any(c[0] == "T_INIT" for c in st["calls"])
+    assert sum(1 for c in st["calls"] if c[0] == "R_INIT") == 18
+
+    assert call("bpm_paint_wrap", 0x20012000, 0x20011000) == 0x55
+    assert not any(c[0] == "T_ERASE" for c in st["calls"])  # before SHOW_MS
+
+    u.mem_write(at + sym["bpm_data"] + 8, struct.pack("<I", 1000))  # reach SHOW_MS
+    assert call("bpm_paint_wrap", 0x20012000, 0x20011000) == 0x55
+    assert any(c[0] == "T_ERASE" for c in st["calls"])
+    assert any(c[0] == "T_DRAW" for c in st["calls"])
+    assert any(c[0] == "R_DRAW" for c in st["calls"])
+
+    # 3. Settings write triggers XL list-B repaint (1, 0) for IDs 14..16 only
+    call("bpm_store_wrap", 16, 0x20013000, 1)
+    assert [(c[0], c[1], c[2]) for c in st["calls"] if c[0] in ("STORE_WRITE", "REPAINT")] == [
+        ("STORE_WRITE", 16, 0x20013000), ("REPAINT", 1, 0),
+    ]
+    call("bpm_store_wrap", 20, 0x20013000, 1)
+    assert [c[0] for c in st["calls"] if c[0] == "REPAINT"] == []
+
+    # 4. Tap Tempo LED read override + LED 7 ring tracking & darkening when Tap LED setting is Off
+    out_buf = 0x20014000
+    st["tap_led"] = 0
+    call("bpm_tapled_wrap", 26, out_buf)
+    assert struct.unpack("<I", u.mem_read(out_buf + 4, 4))[0] == 1
+    assert u.mem_read(at + sym["bpm_data"] + 6, 1) == b"\x00"
+
+    u.mem_write(fs_funcs + 7 * 2, b"\x01")  # XL slot 7 = TAP
+    call("bpm_ledsend", 7, 0x00ff0000)
+    assert u.mem_read(at + sym["bpm_rings"] + 7, 1) == b"\x01"
+    assert st["ledsend"] == (7, 0, 0x281ca1cc)  # physical ring darkened while Tap LED is Off
+

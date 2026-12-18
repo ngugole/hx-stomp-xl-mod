@@ -22,7 +22,7 @@ var STOCK_MD5 = {
 };
 var BUILT_MD5 = {
   "HX_Stomp": "a37659d04cf97218bd1c470c6519cdad",
-  "HX_Stomp_XL": "a2384e6c7ea2d5effea4f53671749cc5",
+  "HX_Stomp_XL": "9a2f9c5d153c31bc7542137e0ce5a445",
   "HX_Effects": "2efb98791581b67116ba82c5ecd30ea2",
 };
 
@@ -72,6 +72,7 @@ var SOURCES = [
   "tools/ramboot/ramboot-hook.bin",
   "src/m4/nam_ui_xl.s",
   "src/m4/dsp_meter_xl.s",
+  "src/m4/bpm_xl.s",
   "src/m4/vs_guard_xl.s",
   "src/m4/menu/strip_xl.s",
   "src/m4/menu/virtual_settings_xl.s",
@@ -103,6 +104,7 @@ function progress(step, of, text) { post({ type: "progress", step: step, of: of,
 
 function xlComboKey(opts) {
   var parts = [];
+  if (opts.bpm) parts.push("bpm");
   if (opts.dspMeter) parts.push("dsp_meter");
   if (opts.namUi) parts.push("nam_ui");
   if (opts.realNames) parts.push("real_names");
@@ -136,7 +138,7 @@ async function boot() {
 }
 
 async function build(stock, opts) {
-  opts = Object.assign({ namUi: true, dspMeter: true, realNames: true }, opts || {});
+  opts = Object.assign({ namUi: true, dspMeter: true, bpm: true, realNames: true }, opts || {});
   var of = 6;
   progress(1, of, "Loading the build tools (about 15 MB, once)…");
   var p = await boot();
@@ -177,8 +179,9 @@ async function build(stock, opts) {
       var xlFlags = [];
       if (!opts.namUi) xlFlags.push("--no-nam-ui");
       if (!opts.dspMeter) xlFlags.push("--no-dsp-meter");
+      if (!opts.bpm) xlFlags.push("--no-bpm");
       if (!opts.realNames) xlFlags.push("--no-real-names");
-      if (xlFlags.length < 3) {
+      if (xlFlags.length < 4) {
         step(5, "Applying HX Stomp XL enhancements…",
              ["tools/patch_xl.py", "build/nam_lite.l6ia", "build/nam_lite_xl.l6ia"].concat(xlFlags));
         p.FS.unlink("/repo/build/nam_lite.l6ia");

@@ -4,10 +4,10 @@
 usage: python3 tools/make_m4cache.py <path/to/HX_Stomp_XL_v3.80.0_0x103966115.hxf> [-o web/m4cache.json]
 
 Builds the HX Stomp XL 3.80.0 NAM A2 Lite base once, then runs tools/patch_xl.py for every combination of
-the three XL features (nam_ui, dsp_meter, real_names), recording:
+the four XL features (bpm, dsp_meter, nam_ui, real_names), recording:
   - every assembled M4 module (keyed by m4asm.key, compatible with HX_M4_CACHE);
   - the verified output .hxf MD5 for each combination.
-Finally rebuilds every combination from the cache alone (with clang disabled) and checks that every MD5 matches.
+Finally rebuilds every combination from the cache alone (with clang disabled) and verifies exact L6IA byte parity.
 """
 import argparse
 import hashlib
@@ -25,14 +25,13 @@ if HERE not in sys.path:
 
 import hxf
 import m4asm
-import patch_amp as pa
 import patch_xl
 
 XL_STOCK_MD5 = '329e3a26d60d3de1988b6785fa833ee1'
 
 
-def combo_key(nam_ui, dsp_meter, real_names):
-    parts = [name for name, on in (('dsp_meter', dsp_meter), ('nam_ui', nam_ui), ('real_names', real_names)) if on]
+def combo_key(bpm, dsp_meter, nam_ui, real_names):
+    parts = [name for name, on in (('bpm', bpm), ('dsp_meter', dsp_meter), ('nam_ui', nam_ui), ('real_names', real_names)) if on]
     return '+'.join(parts)
 
 
@@ -79,10 +78,10 @@ def make(stock):
         raise SystemExit(f'{stock}: MD5 {got_md5}, expected stock HX Stomp XL 3.80.0 ({XL_STOCK_MD5})')
 
     with tempfile.TemporaryDirectory() as d:
-        print('=== 1. Building NAM A2 Lite XL base')
+        print('=== 1. Building NAM A2 Lite XL base', flush=True)
         base_l6ia = build_nam_base(stock, d)
 
-        print('=== 2. Assembling M4 modules and recording all 8 XL feature combinations')
+        print('=== 2. Assembling M4 modules and recording all 16 XL feature combinations', flush=True)
         modules = {}
         real_assemble = m4asm.assemble_module
 
@@ -94,21 +93,23 @@ def make(stock):
             hit = modules[k]
             return bytes.fromhex(hit['code']), hit['symbols']
 
-        combos = list(itertools.product((True, False), repeat=3))
+        combos = list(itertools.product((True, False), repeat=4))
         md5s = {}
+        l6ia_digests = {}
         m4asm.assemble_module = record_assemble
         try:
-            for nam_ui, dsp_meter, real_names in combos:
-                key = combo_key(nam_ui, dsp_meter, real_names)
+            for bpm, dsp_meter, nam_ui, real_names in combos:
+                key = combo_key(bpm, dsp_meter, nam_ui, real_names)
                 out_l6ia = patch_xl.patch_xl(base_l6ia, nam_ui=nam_ui, dsp_meter=dsp_meter,
-                                             real_names=real_names, log=lambda *_: None)
+                                             bpm=bpm, real_names=real_names, log=lambda *_: None)
+                l6ia_digests[key] = hashlib.sha256(out_l6ia).hexdigest()
                 digest = pack_md5(out_l6ia, stock, d, key or 'base')
                 md5s[key] = digest
-                print(f'  {key or "(none)":30s}  MD5 {digest}')
+                print(f'  {key or "(none)":34s}  MD5 {digest}', flush=True)
         finally:
             m4asm.assemble_module = real_assemble
 
-        print(f'=== 3. Verifying all 8 combinations from cache alone ({len(modules)} cached M4 modules)')
+        print(f'=== 3. Verifying all 16 combinations from cache alone ({len(modules)} cached M4 modules)', flush=True)
         cache_path = os.path.join(d, 'm4cache.json')
         payload = {'unit': 'HX_Stomp_XL', 'md5': md5s, 'modules': modules}
         open(cache_path, 'w').write(json.dumps(payload, separators=(',', ':'), sort_keys=True))
@@ -116,13 +117,13 @@ def make(stock):
         os.environ[m4asm.CACHE] = cache_path
         os.environ['HX_CLANG'] = os.path.join(d, 'no-clang')
         try:
-            for nam_ui, dsp_meter, real_names in combos:
-                key = combo_key(nam_ui, dsp_meter, real_names)
+            for bpm, dsp_meter, nam_ui, real_names in combos:
+                key = combo_key(bpm, dsp_meter, nam_ui, real_names)
                 out_l6ia = patch_xl.patch_xl(base_l6ia, nam_ui=nam_ui, dsp_meter=dsp_meter,
-                                             real_names=real_names, log=lambda *_: None)
-                digest = pack_md5(out_l6ia, stock, d, f'verify_{key or "base"}')
-                if digest != md5s[key]:
-                    raise SystemExit(f'make_m4cache: mismatch for {key}: cache {digest} != clang {md5s[key]}')
+                                             bpm=bpm, real_names=real_names, log=lambda *_: None)
+                got_l6ia = hashlib.sha256(out_l6ia).hexdigest()
+                if got_l6ia != l6ia_digests[key]:
+                    raise SystemExit(f'make_m4cache: L6IA mismatch for {key}: cache {got_l6ia} != clang {l6ia_digests[key]}')
         finally:
             del os.environ[m4asm.CACHE]
             del os.environ['HX_CLANG']
@@ -139,8 +140,9 @@ def main():
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     with open(a.out, 'w', newline='\n') as f:
         json.dump(payload, f, separators=(',', ':'), sort_keys=True)
+    default_key = combo_key(True, True, True, True)
     print(f'\n[+] Wrote {a.out}: {len(payload["modules"])} M4 modules, {len(payload["md5"])} verified MD5s')
-    print(f'[+] Default XL build MD5: {payload["md5"][combo_key(True, True, True)]}')
+    print(f'[+] Default XL build MD5 ({default_key}): {payload["md5"][default_key]}')
 
 
 if __name__ == '__main__':
