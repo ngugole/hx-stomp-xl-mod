@@ -1,0 +1,339 @@
+"""Unit and Cortex-M4 emulation tests for HX Stomp XL features:
+  - tools/real_names_xl.py (name length / ASCII invariants)
+  - src/m4/nam_ui_xl.s (signal flow red Amp icon, knob accent, Page 3 header, Model 1..128/Empty, High Cut kHz/Off, slider)
+  - src/m4/dsp_meter_xl.s (settings, Edit view paint, browser paint, preset name fit, digits)
+  - src/m4/vs_guard_xl.s (USB Global Settings protection, tick restore, Global Settings Reset)
+"""
+import os
+import struct
+from pathlib import Path
+
+import pytest
+
+import m4asm
+import real_names_xl
+
+ROOT = Path(__file__).resolve().parent.parent
+M4_DIR = ROOT / "src" / "m4"
+
+
+def _has_clang_or_cache():
+    return os.path.exists(m4asm.find_clang()) or bool(os.environ.get(m4asm.CACHE))
+
+
+def _f2u(x):
+    return struct.unpack("<I", struct.pack("<f", x))[0]
+
+
+def _u2f(x):
+    return struct.unpack("<f", struct.pack("<I", x))[0]
+
+
+def test_real_names_valid():
+    assert len(real_names_xl.BY_TITLE) > 200
+    assert len(real_names_xl.BY_MODEL) >= 4
+    for src, dst in (*real_names_xl.BY_TITLE.items(), *real_names_xl.BY_MODEL.items()):
+        assert src and dst
+        raw = dst.encode("ascii")
+        assert len(raw) <= real_names_xl.SHORT, f"{dst!r} exceeds {real_names_xl.SHORT} bytes"
+
+
+@pytest.mark.skipif(not _has_clang_or_cache(), reason="clang and HX_M4_CACHE unavailable")
+def test_xl_m4_modules_assemble():
+    expected = {
+        "nam_ui_xl.s": ("nam_slot", "nam_slot_rebuild", "nam_bcat_rec", "nam_ir_hdr", "nam_format", "nam_slider_pos"),
+        "dsp_meter_xl.s": ("dm_edit_paint", "dm_browser_paint", "dm_name_fit", "dm_read_settings", "dm_digits"),
+        "vs_guard_xl.s": ("vg_led_tick", "vg_tick", "vg_usb", "vg_menu_reset"),
+    }
+    for name, syms_need in expected.items():
+        code, syms = m4asm.assemble_module(str(M4_DIR / name))
+        assert len(code) > 0
+        for s in syms_need:
+            assert s in syms, f"{name} missing symbol {s}"
+
+
+@pytest.mark.skipif(not _has_clang_or_cache(), reason="clang and HX_M4_CACHE unavailable")
+def test_nam_ui_emulation():
+    unicorn = pytest.importorskip("unicorn")
+    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE
+    from unicorn.arm_const import (
+        UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R5,
+        UC_ARM_REG_SP, UC_ARM_REG_LR,
+    )
+
+    at = 0x28e46244
+    code, sym = m4asm.assemble_module(str(M4_DIR / "nam_ui_xl.s"))
+    stack, ret, data = 0x2001f000, 0x30000000, 0x20010000
+    bcat_fn, cat_fn, fmt_fn, sl_fn = 0x28da0fc4, 0x28da0f98, 0x28e04a60, 0x28e04340
+
+    u = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+    for base, size in ((0x28d00000, 0x200000), (0x20000000, 0x20000), (ret, 0x1000), (0xe000e000, 0x1000)):
+        u.mem_map(base, size)
+    u.mem_write(0xe000ed88, struct.pack("<I", 0x00f00000))  # enable VFP CP10/CP11
+    u.mem_write(at, code)
+    for stub in (bcat_fn, cat_fn, fmt_fn, sl_fn):
+        u.mem_write(stub, b"\x70\x47")
+    u.mem_write(ret, b"\x00\xbf")
+
+    seen = {}
+
+    def hook(uc, addr, size, _):
+        if addr == bcat_fn:
+            seen["bcat"] = uc.reg_read(UC_ARM_REG_R0)
+        elif addr == cat_fn:
+            seen["cat"] = uc.reg_read(UC_ARM_REG_R0)
+        elif addr == fmt_fn:
+            seen["fmt_stock"] = tuple(uc.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3))
+            uc.reg_write(UC_ARM_REG_R0, 0x77)
+        elif addr == sl_fn:
+            seen["sl_stock"] = tuple(uc.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2))
+            uc.reg_write(UC_ARM_REG_R0, 0x3f000000)
+
+    for a in (bcat_fn, cat_fn, fmt_fn, sl_fn):
+        u.hook_add(UC_HOOK_CODE, hook, begin=a, end=a)
+
+    def call(fn, regs=(), stk=b""):
+        seen.clear()
+        for r, v in regs:
+            u.reg_write(r, v)
+        u.mem_write(stack, stk.ljust(0x60, b"\0"))
+        u.reg_write(UC_ARM_REG_SP, stack)
+        u.reg_write(UC_ARM_REG_LR, ret | 1)
+        u.emu_start((at + sym[fn]) | 1, ret, count=20000)
+
+    # 1. Signal flow slot icon hooks
+    s = bytearray(0x60)
+    struct.pack_into("<I", s, 5, 555)
+    s[0x10] = 2
+    call("nam_slot", stk=bytes(s))
+    assert u.reg_read(UC_ARM_REG_R2) == 0x0c
+    struct.pack_into("<I", s, 5, 50)
+    call("nam_slot", stk=bytes(s))
+    assert u.reg_read(UC_ARM_REG_R2) == 2
+
+    s = bytearray(0x60)
+    struct.pack_into("<I", s, 0x35, 555)
+    s[0x40] = 2
+    call("nam_slot_rebuild", stk=bytes(s))
+    assert u.reg_read(UC_ARM_REG_R3) == 0x0c
+
+    # 2. Knob colour & Page 3 IR header icon
+    blk, out = data, data + 0x40
+    u.mem_write(blk, b"\x00" + struct.pack("<I", 555) + bytes(16))
+    call("nam_bcat_rec", regs=((UC_ARM_REG_R0, 2), (UC_ARM_REG_R1, out), (UC_ARM_REG_R3, blk)))
+    assert seen["bcat"] == 0x0c
+    call("nam_ir_hdr", regs=((UC_ARM_REG_R0, 0x13), (UC_ARM_REG_R1, out), (UC_ARM_REG_R5, blk)))
+    assert seen["cat"] == 0x10
+
+    u.mem_write(blk, b"\x00" + struct.pack("<I", 42) + bytes(16))
+    call("nam_bcat_rec", regs=((UC_ARM_REG_R0, 2), (UC_ARM_REG_R1, out), (UC_ARM_REG_R3, blk)))
+    assert seen["bcat"] == 2
+    call("nam_ir_hdr", regs=((UC_ARM_REG_R0, 0x13), (UC_ARM_REG_R1, out), (UC_ARM_REG_R5, blk)))
+    assert seen["cat"] == 0x13
+
+    # 3. Formatter (Model & High Cut)
+    p_model, p_hicut, p_other = data + 0x100, data + 0x140, data + 0x180
+    val, buf = data + 0x200, data + 0x240
+    u.mem_write(p_model, struct.pack("<8I", 3, 0, 0x3b1, 3, 7, _f2u(0.0), _f2u(1000.0), _f2u(1.0)))
+    u.mem_write(p_hicut, struct.pack("<8I", 3, 0, 0x5b5, 3, 10, _f2u(0.0), _f2u(1.0), _f2u(1.0)))
+    u.mem_write(p_other, struct.pack("<8I", 3, 0, 0x5b5, 3, 5, _f2u(0.0), _f2u(1.0), _f2u(0.5)))
+
+    def fmt(pva, v, buf_len=9, is_e3=1):
+        u.mem_write(val, struct.pack("<II", 3, _f2u(v)))
+        u.mem_write(buf, b"X" * 16)
+        call("nam_format",
+             regs=((UC_ARM_REG_R0, 0x1234), (UC_ARM_REG_R1, pva), (UC_ARM_REG_R2, val), (UC_ARM_REG_R3, buf)),
+             stk=struct.pack("<II", buf_len, is_e3))
+        return u.reg_read(UC_ARM_REG_R0), bytes(u.mem_read(buf, 16)).split(b"\0", 1)[0].decode("ascii")
+
+    for v, want in ((-1.0, "Empty"), (0.0, "Empty"), (0.99, "Empty"), (1.0, "1"), (1.9, "1"),
+                    (10.0, "10"), (105.7, "105"), (128.0, "128"), (129.0, "Empty"), (1000.0, "Empty")):
+        assert fmt(p_model, v) == (0, want)
+    assert fmt(p_model, 0.0, buf_len=4) == (0, "Emp")
+
+    for step in range(101):
+        want = "Off" if step >= 100 else (lambda khz10: f"{khz10 // 10}.{khz10 % 10}kHz")(round(10 * 2.0 * (10.0 ** (step / 99))))
+        assert fmt(p_hicut, step / 100.0) == (0, want)
+    assert fmt(p_hicut, -0.2) == (0, "2.0kHz")
+    assert fmt(p_hicut, 1.5) == (0, "Off")
+    assert fmt(p_other, 0.5)[0] == 0x77 and seen["fmt_stock"] == (0x1234, p_other, val, buf)
+    assert fmt(p_model, 4.0, is_e3=0)[0] == 0x77
+
+    # 4. Slider normalization
+    def slider(pva, v, flag=1):
+        u.mem_write(val, struct.pack("<II", 3, _f2u(v)))
+        call("nam_slider_pos", regs=((UC_ARM_REG_R0, pva), (UC_ARM_REG_R1, val), (UC_ARM_REG_R2, flag)))
+        return _u2f(u.reg_read(UC_ARM_REG_R0))
+
+    assert round(slider(p_model, 0.0), 4) == 0.0
+    assert round(slider(p_model, 1.0), 4) == 0.0
+    assert round(slider(p_model, 64.5), 4) == round(63 / 127, 4)
+    assert round(slider(p_model, 128.0), 4) == 1.0
+    assert round(slider(p_model, 129.0), 4) == 0.0
+    assert round(slider(p_other, 0.5), 4) == 0.5 and seen["sl_stock"] == (p_other, val, 1)
+
+
+@pytest.mark.skipif(not _has_clang_or_cache(), reason="clang and HX_M4_CACHE unavailable")
+def test_dsp_meter_emulation():
+    pytest.importorskip("unicorn")
+    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE
+    from unicorn.arm_const import (
+        UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R4,
+        UC_ARM_REG_SP, UC_ARM_REG_LR,
+    )
+
+    at = 0x28e46244
+    code, sym = m4asm.assemble_module(str(M4_DIR / "dsp_meter_xl.s"))
+    stack, ret = 0x2001f000, 0x30000000
+    dsp_ptr, dsp, table, objs = 0x2844c5e8, 0x20010000, 0x20016000, 0x20017000
+    view, fb = 0x20018000, 0x20019000
+    stubs = {
+        0x28dc5938: "EDIT_STOCK", 0x28dc7f10: "BROWSER_STOCK", 0x28e0db88: "DSP_LOCK", 0x28e0dba0: "DSP_UNLOCK",
+        0x28e2ad40: "WLOCK", 0x28e2adf0: "WUNLOCK", 0x100017e8: "FILL", 0x28e2b008: "T_INIT", 0x28e2af00: "T_POS",
+        0x28e2ade8: "T_ANCHOR", 0x28e2ae40: "T_FONT", 0x28e2ae78: "T_COLOUR", 0x28e2adc8: "T_SETTEXT",
+        0x28e2ae88: "T_VIS", 0x28e2aef0: "T_ERASE", 0x28e2ae38: "T_DRAW", 0x28df62bc: "LEVEL", 0x28e151f4: "LIST_LEN",
+        0x28e07324: "ITEM", 0x28e07e70: "COST", 0x28e25c70: "GET_VALUE", 0x28d99534: "NAME_FIT",
+    }
+    settings = {}
+    u = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+    for base, size in ((0x28d00000, 0x200000), (0x28100000, 0x100000), (0x28400000, 0x100000), (0x20000000, 0x20000),
+                       (0x10000000, 0x10000), (ret, 0x1000)):
+        u.mem_map(base, size)
+    u.mem_write(at, code)
+    for a in stubs:
+        u.mem_write(a, b"\x70\x47")
+    u.mem_write(ret, b"\x00\xbf")
+    calls = []
+
+    def hook(uc, addr, size, _):
+        name = stubs.get(addr)
+        if name:
+            calls.append((name, *[uc.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)]))
+            if name in ("EDIT_STOCK", "BROWSER_STOCK"):
+                uc.reg_write(UC_ARM_REG_R0, 0x77)
+            if name == "GET_VALUE":
+                sid, out = uc.reg_read(UC_ARM_REG_R0), uc.reg_read(UC_ARM_REG_R1)
+                if sid in settings:
+                    uc.mem_write(out + 4, struct.pack("<I", settings[sid]))
+                uc.reg_write(UC_ARM_REG_R0, 0 if sid in settings else 0xfffffffd)
+
+    u.hook_add(UC_HOOK_CODE, hook, begin=0x10000000, end=0x28efffff)
+
+    def call(fn, *args):
+        for r, v in zip((UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3), args):
+            u.reg_write(r, v)
+        u.reg_write(UC_ARM_REG_SP, stack)
+        u.reg_write(UC_ARM_REG_LR, ret | 1)
+        calls.clear()
+        u.emu_start((at + sym[fn]) | 1, ret, count=2000000)
+        return u.reg_read(UC_ARM_REG_R0)
+
+    def read_s(vals):
+        settings.clear()
+        settings.update(vals)
+        call("dm_read_settings")
+        settings.clear()
+        return u.reg_read(UC_ARM_REG_R0), u.reg_read(UC_ARM_REG_R1)
+
+    assert read_s({}) == (0, 0)
+    assert read_s({0xe4: 1, 0xe3: 1}) == (1, 2)
+    assert read_s({0xe4: 0, 0xe5: 1}) == (2, 0)
+    assert read_s({0xe4: 7, 0xe3: 3, 0xe5: 1}) == (2, 0)
+
+    # Preset name fit shrinks by 53 px when Total On, untouched when Off
+    call("dm_name_fit", 0x1111, 0x2222, 3, 250 - 12)
+    assert [c[1:5] for c in calls if c[0] == "NAME_FIT"] == [(0x1111, 0x2222, 3, 250 - 12 - 53)]
+    settings[0xe4] = 1
+    call("dm_name_fit", 0x1111, 0x2222, 3, 250 - 12)
+    settings.clear()
+    assert [c[1:5] for c in calls if c[0] == "NAME_FIT"] == [(0x1111, 0x2222, 3, 250 - 12)]
+
+    # DSP block sum & Edit paint
+    u.mem_write(dsp_ptr, struct.pack("<I", dsp))
+    u.mem_write(dsp + 0x4400, struct.pack("<I", table))
+    for i in range(16):
+        u.mem_write(dsp + 0x54 * i + 0x14, struct.pack("<I", 0xff))
+    for i, (h, cost) in enumerate(((3, 1234), (5, 750), (9, 2049))):
+        obj = objs + 0x100 * i
+        u.mem_write(dsp + 0x54 * i + 0x14, struct.pack("<I", h))
+        u.mem_write(table + 4 * h + 0x24, struct.pack("<I", obj))
+        u.mem_write(obj + 5, b"\x01")
+        u.mem_write(obj + 0x44, struct.pack("<I", cost))
+    assert call("dm_blocks_total") == 40
+    assert [c[0] for c in calls] == ["DSP_LOCK", "DSP_UNLOCK"]
+
+    for k in range(8):
+        u.mem_write(view + 0x4a4 + 0x24 * k, struct.pack("<I", 0x67) + b"\0" * 0x20)
+    u.mem_write(view + 0x4a4, struct.pack("<I", 0x100))
+    u.mem_write(view + 0x4a4 + 0xc, struct.pack("<5I", 41, 0xa5, 24, 24, 0))
+    u.mem_write(view + 0x4a4 + 0x1d, b"\x01")
+    assert call("dm_edit_paint", fb, view) == 0x77
+    assert calls[0][:3] == ("EDIT_STOCK", fb, view)
+    fills = [c for c in calls if c[0] == "FILL"]
+    assert len(fills) > 10 and {c[1] for c in fills} == {fb}
+
+    # Digits
+    buf = 0x2001e000
+    end = call("dm_digits", 75, buf)
+    assert bytes(u.mem_read(buf, end - buf)) == b"75"
+    end = call("dm_digits", 1234, buf)
+    assert bytes(u.mem_read(buf, end - buf)) == b"999"
+
+
+@pytest.mark.skipif(not _has_clang_or_cache(), reason="clang and HX_M4_CACHE unavailable")
+def test_vs_guard_emulation():
+    pytest.importorskip("unicorn")
+    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE
+    from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_SP, UC_ARM_REG_LR
+
+    at = 0x28e48000
+    code, sym = m4asm.assemble_module(str(M4_DIR / "vs_guard_xl.s"))
+    stack, ret = 0x2001f000, 0x30000000
+    rec = 0x28461654 + 107 * 40
+    dirty = 0x2846164d
+    usb_fn, reset_fn, mlock, munlock, sleep_fn = 0x28df00dc, 0x28e26754, 0x28e2ae80, 0x28e2aef8, 0x28e2aee0
+
+    u = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+    for base, size in ((0x28d00000, 0x200000), (0x28400000, 0x100000), (0x20000000, 0x20000), (ret, 0x1000)):
+        u.mem_map(base, size)
+    u.mem_write(at, code)
+    for stub in (usb_fn, reset_fn, mlock, munlock, sleep_fn):
+        u.mem_write(stub, b"\x70\x47")
+    u.mem_write(ret, b"\x00\xbf")
+
+    def hook(uc, addr, size, _):
+        if addr == usb_fn:
+            # Simulate HX Edit clobbering container 107 back to float 1.0f
+            uc.mem_write(rec + 8, struct.pack("<II", 3, 0x3f800000))
+            uc.reg_write(UC_ARM_REG_R0, 0)
+        elif addr == reset_fn:
+            uc.mem_write(rec + 8, struct.pack("<II", 3, 0x3f800000))
+
+    u.hook_add(UC_HOOK_CODE, hook, begin=0x28d00000, end=0x28efffff)
+
+    def call(fn, r0=0):
+        u.reg_write(UC_ARM_REG_R0, r0)
+        u.reg_write(UC_ARM_REG_SP, stack)
+        u.reg_write(UC_ARM_REG_LR, ret | 1)
+        u.emu_start((at + sym[fn]) | 1, ret, count=20000)
+        return u.reg_read(UC_ARM_REG_R0)
+
+    # Set container 107 to int 0x110 (e.g. Total Off, Blocks Off)
+    u.mem_write(rec + 8, struct.pack("<II", 2, 0x110))
+    u.mem_write(dirty, b"\x00")
+    assert call("vg_usb") == 0
+    assert struct.unpack("<II", u.mem_read(rec + 8, 8)) == (2, 0x110)
+    assert u.mem_read(dirty, 1) == b"\x01"
+
+    # Tick notes value; external clobber is restored on next tick
+    u.mem_write(dirty, b"\x00")
+    call("vg_led_tick", 1000)
+    u.mem_write(rec + 8, struct.pack("<II", 3, 0x3f800000))
+    call("vg_led_tick", 1000)
+    assert struct.unpack("<II", u.mem_read(rec + 8, 8)) == (2, 0x110)
+    assert u.mem_read(dirty, 1) == b"\x01"
+
+    # Menu reset clears container 107 and does NOT restore it on subsequent ticks
+    call("vg_menu_reset")
+    call("vg_led_tick", 1000)
+    assert struct.unpack("<II", u.mem_read(rec + 8, 8)) == (3, 0x3f800000)

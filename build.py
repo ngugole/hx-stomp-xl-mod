@@ -3,6 +3,7 @@
 
 usage: python3 build.py <HX_Stomp_v3.80.0_0x103966115.hxf | HX_Stomp_XL_v3.80.0_0x103966115.hxf |
                          HX_Effects_v3.80.0_0xd97239907.hxf> [-o out.hxf] [--no-check]
+                         [--no-nam-ui] [--no-dsp-meter] [--no-real-names]
 
 The input is Line 6's own firmware file for your unit, version 3.80.0
 (Line 6 Updater keeps a copy; see README.md). Nothing of it is in this
@@ -115,6 +116,12 @@ def main():
         src = dst
     base = src
     run(py, "tools/patch_amp.py", "patch", base, image, "--asm", asm)
+    if unit == "HX_Stomp_XL":
+        xl_flags = [f for f in ("--no-nam-ui", "--no-dsp-meter", "--no-real-names") if f in argv]
+        if len(xl_flags) < 3:
+            xl_out = os.path.join(build, "nam_lite_xl.l6ia")
+            run(py, "tools/patch_xl.py", image, xl_out, *xl_flags)
+            os.replace(xl_out, image)
     report = run(py, "tools/l6ia_verify.py", image)
     if "ALL OK" not in report:
         sys.exit("build.py: the image failed its checksum check")

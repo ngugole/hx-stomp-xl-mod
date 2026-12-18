@@ -18,7 +18,7 @@ pytestmark = pytest.mark.firmware
 # HX Stomp from RAM (the on-device smoke suite, every EQ band measured); the XL's has not run on an XL.
 BUILT_MD5 = {
     "HX_STOMP_HXF": "a37659d04cf97218bd1c470c6519cdad",
-    "HX_STOMP_XL_HXF": "8918ab60ebff62ebfccd4fccb2bed85a",     # not run on an XL
+    "HX_STOMP_XL_HXF": "a2384e6c7ea2d5effea4f53671749cc5",     # NAM A2 Lite + Amp UI + DSP Usage Display (Global Settings) + Real Block Names
     "HX_EFFECTS_HXF": "2efb98791581b67116ba82c5ecd30ea2",      # Distortion > Mono (tools/effects.py); 4d2a4a8a ran on an HX Effects, this not yet
 }
 

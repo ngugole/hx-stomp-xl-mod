@@ -26,8 +26,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: site
         run: |
-          mkdir -p _site
+          mkdir -p _site/src
           cp -r web tools LICENSE NOTICE _site/
+          cp -r src/m4 _site/src/
           find _site -name __pycache__ -prune -exec rm -rf {} +
           printf '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=web/"><title>NAM A2 Lite Setup</title><a href="web/">NAM A2 Lite Setup</a>\n' > _site/index.html
       - uses: actions/configure-pages@v5

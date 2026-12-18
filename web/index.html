@@ -286,6 +286,16 @@
       <p data-i18n="s2.off1">You opened the page as a file on your computer, and browsers don't let a file page run the build. Open the online page instead: <a href="https://nocaseguy.github.io/hx-stomp-nam-lite/web/">nocaseguy.github.io/hx-stomp-nam-lite</a>. It does the same thing and still uploads nothing. (Steps 4 and 5 work either way.)</p>
     </div>
 
+    <div class="checks" id="xlOpts">
+      <h3>HX Stomp XL features</h3>
+      <label><input type="checkbox" id="optNamUi" checked><span><b>NAM A2 Lite Amp UI</b>
+        <small>Red Amp icon, header, knob accents and LED; clean Model 1–128 / Empty (normalized slider) and High Cut 2.0–20.0 kHz / Off.</small></span></label>
+      <label><input type="checkbox" id="optDspMeter" checked><span><b>DSP Usage Display</b>
+        <small>Per-block DSP % in Edit view, used/75 total, model browser costs, plus a dedicated Global Settings › DSP Usage Display section (protected from HX Edit).</small></span></label>
+      <label><input type="checkbox" id="optRealNames" checked><span><b>Real Block Names</b>
+        <small>Renames amps, pedals and cabs to the real-world gear they are based on. 100% preset-compatible.</small></span></label>
+    </div>
+
     <label class="drop" id="fwDrop">
       <svg class="jack" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <rect x="10" y="6" width="28" height="36" rx="3"/><path d="M17 15h14M17 22h14M17 29h8"/>
@@ -704,7 +714,12 @@ var LANG_NAMES = {
         finish();
         fwShow("bad", ["fw.startTitle"], ["fw.startText", { err: e.message || "Worker error" }]);
       };
-      worker.postMessage({ stock: buf }, [buf]);
+      var opts = {
+        namUi: $("optNamUi").checked,
+        dspMeter: $("optDspMeter").checked,
+        realNames: $("optRealNames").checked,
+      };
+      worker.postMessage({ stock: buf, opts: opts }, [buf]);
     }, function () {
       finish();
       fwShow("bad", ["fw.readTitle"], ["fw.readText"]);

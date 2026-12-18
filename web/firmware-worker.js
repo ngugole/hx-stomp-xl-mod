@@ -1,16 +1,10 @@
 // firmware-worker.js - build.py in the browser: the stock .hxf in, the .hxf
-// with NAM A2 Lite out (up to three blocks, each with its own capture; on the
-// HX Stomp the block's title shows the selected IR's name). Pyodide runs the
-// repository's own Python tools, the same commands build.py runs (without
-// --check, the simulator run, which takes minutes here). The result's MD5 is
-// then compared with the build pinned in tests/test_firmware.py: a match
-// means the bytes are the very file that build makes, and was tried, on a
-// desktop.
+// with NAM A2 Lite (and HX Stomp XL enhancements) out. Pyodide runs the
+// repository's own Python tools with precompiled M4 modules from web/m4cache.json
+// (no clang needed in the browser), then compares the result's MD5 with the
+// verified build pinned in tests/test_firmware.py / web/m4cache.json.
 //
-// Messages in:  { stock: ArrayBuffer }
-// It also lays out the RAM run of the result (tools/hxf_ram.py plan), for
-// ramrun.js: the regions to send and the eMMC checks.
-//
+// Messages in:  { stock: ArrayBuffer, opts?: { namUi, dspMeter, realNames } }
 // Messages out: { type: "progress", step, of, text } | { type: "log", text }
 //               { type: "done", unit, file, bytes: ArrayBuffer, md5, pinned,
 //                 ram: { regions: [{ addr, label, bytes: ArrayBuffer }], checks } | { error } }
@@ -28,7 +22,7 @@ var STOCK_MD5 = {
 };
 var BUILT_MD5 = {
   "HX_Stomp": "a37659d04cf97218bd1c470c6519cdad",
-  "HX_Stomp_XL": "8918ab60ebff62ebfccd4fccb2bed85a",
+  "HX_Stomp_XL": "a2384e6c7ea2d5effea4f53671749cc5",
   "HX_Effects": "2efb98791581b67116ba82c5ecd30ea2",
 };
 
@@ -62,6 +56,11 @@ var SOURCES = [
   "tools/patch_amp.py",
   "tools/effects.py",
   "tools/kit_patch_amp.py",
+  "tools/m4asm.py",
+  "tools/image_store.py",
+  "tools/real_names_xl.py",
+  "tools/xl_menu.py",
+  "tools/patch_xl.py",
   "tools/sharc/entry4_blob.py",
   "tools/sharc/nam_lite.py",
   "tools/sharc/nam_multi.py",
@@ -71,12 +70,19 @@ var SOURCES = [
   "tools/sharc/sasm.py",
   "tools/sharc/ssim.py",
   "tools/ramboot/ramboot-hook.bin",
+  "src/m4/nam_ui_xl.s",
+  "src/m4/dsp_meter_xl.s",
+  "src/m4/vs_guard_xl.s",
+  "src/m4/menu/strip_xl.s",
+  "src/m4/menu/virtual_settings_xl.s",
+  "web/m4cache.json",
 ];
 
 // One command of build.py: run a script as __main__ with argv, return its output.
 var DRIVER = [
   "import contextlib, io, os, runpy, sys",
   "os.chdir('/repo')",
+  "os.environ['HX_M4_CACHE'] = '/repo/web/m4cache.json'",
   "def run(argv):",
   "    out = io.StringIO()",
   "    sys.argv = list(argv)",
@@ -90,9 +96,18 @@ var DRIVER = [
 ].join("\n");
 
 var py = null;
+var xlCache = null;
 
 function post(msg, transfer) { self.postMessage(msg, transfer || []); }
 function progress(step, of, text) { post({ type: "progress", step: step, of: of, text: text }); }
+
+function xlComboKey(opts) {
+  var parts = [];
+  if (opts.dspMeter) parts.push("dsp_meter");
+  if (opts.namUi) parts.push("nam_ui");
+  if (opts.realNames) parts.push("real_names");
+  return parts.join("+");
+}
 
 async function boot() {
   if (py) return py;
@@ -105,16 +120,23 @@ async function boot() {
     if (!r.ok) throw new Error("Could not load " + path + " (" + r.status + ").");
     return [path, new Uint8Array(await r.arrayBuffer())];
   }));
-  ["/repo", "/repo/tools", "/repo/tools/sharc", "/repo/tools/ramboot", "/repo/build"].forEach(function (d) {
+  ["/repo", "/repo/tools", "/repo/tools/sharc", "/repo/tools/ramboot",
+   "/repo/src", "/repo/src/m4", "/repo/src/m4/menu", "/repo/web", "/repo/build"].forEach(function (d) {
     try { p.FS.mkdir(d); } catch (e) { /* exists */ }
   });
-  files.forEach(function (f) { p.FS.writeFile("/repo/" + f[0], f[1]); });
+  files.forEach(function (f) {
+    p.FS.writeFile("/repo/" + f[0], f[1]);
+    if (f[0] === "web/m4cache.json") {
+      xlCache = JSON.parse(new TextDecoder().decode(f[1]));
+    }
+  });
   p.runPython(DRIVER);
   py = p;
   return p;
 }
 
-async function build(stock) {
+async function build(stock, opts) {
+  opts = Object.assign({ namUi: true, dspMeter: true, realNames: true }, opts || {});
   var of = 6;
   progress(1, of, "Loading the build tools (about 15 MB, once)…");
   var p = await boot();
@@ -150,6 +172,20 @@ async function build(stock) {
     step(5, "Adding the kernel to the DSP program…",
          ["tools/patch_amp.py", "patch", base, "build/nam_lite.l6ia", "--asm", "build/nam_lite.asm"]);
     p.FS.unlink("/repo/" + base);
+
+    if (unit === "HX_Stomp_XL") {
+      var xlFlags = [];
+      if (!opts.namUi) xlFlags.push("--no-nam-ui");
+      if (!opts.dspMeter) xlFlags.push("--no-dsp-meter");
+      if (!opts.realNames) xlFlags.push("--no-real-names");
+      if (xlFlags.length < 3) {
+        step(5, "Applying HX Stomp XL enhancements…",
+             ["tools/patch_xl.py", "build/nam_lite.l6ia", "build/nam_lite_xl.l6ia"].concat(xlFlags));
+        p.FS.unlink("/repo/build/nam_lite.l6ia");
+        p.FS.rename("/repo/build/nam_lite_xl.l6ia", "/repo/build/nam_lite.l6ia");
+      }
+    }
+
     var report = step(6, "Checking every checksum and packing the file…",
                       ["tools/l6ia_verify.py", "build/nam_lite.l6ia"]);
     if (report.indexOf("ALL OK") < 0) throw new Error("The built image failed its checksum check.");
@@ -165,8 +201,11 @@ async function build(stock) {
   ["stock.hxf", "nam_lite.l6ia", file].forEach(function (f) {
     try { p.FS.unlink("/repo/build/" + f); } catch (e) { /* gone */ }
   });
+  var wantMd5 = unit === "HX_Stomp_XL" && xlCache && xlCache.md5
+    ? xlCache.md5[xlComboKey(opts)]
+    : BUILT_MD5[unit];
   var buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-  post({ type: "done", unit: unit, file: file, bytes: buf, md5: outMd5, pinned: outMd5 === BUILT_MD5[unit], ram: ram },
+  post({ type: "done", unit: unit, file: file, bytes: buf, md5: outMd5, pinned: outMd5 === wantMd5, ram: ram },
        [buf].concat(ram.regions ? ram.regions.map(function (r) { return r.bytes; }) : []));
 }
 
@@ -199,7 +238,7 @@ function ramPlan(p, step, file) {
 }
 
 self.onmessage = function (e) {
-  build(e.data.stock).catch(function (err) {
+  build(e.data.stock, e.data.opts).catch(function (err) {
     post({ type: "error", text: err && err.message ? err.message : String(err) });
   });
 };
