@@ -6,12 +6,14 @@
 """
 import os
 import struct
+import tempfile
 from pathlib import Path
 
 import pytest
 
 import m4asm
 import real_names_xl
+import snap_ui_assets
 
 ROOT = Path(__file__).resolve().parent.parent
 M4_DIR = ROOT / "src" / "m4"
@@ -453,7 +455,7 @@ def test_bpm_emulation():
     st["sel"], st["p"] = 1, 120.0
     call("bpm_ctor_wrap", 0x20011000)
     assert any(c[0] == "T_INIT" for c in st["calls"])
-    assert sum(1 for c in st["calls"] if c[0] == "R_INIT") == 18
+    assert sum(1 for c in st["calls"] if c[0] == "R_INIT") == 8
 
     assert call("bpm_paint_wrap", 0x20012000, 0x20011000) == 0x55
     assert not any(c[0] == "T_ERASE" for c in st["calls"])  # before SHOW_MS
@@ -483,4 +485,241 @@ def test_bpm_emulation():
     call("bpm_ledsend", 7, 0x00ff0000)
     assert u.mem_read(at + sym["bpm_rings"] + 7, 1) == b"\x01"
     assert st["ledsend"] == (7, 0, 0x281ca1cc)  # physical ring darkened while Tap LED is Off
+
+
+def test_snap_ui_assets():
+    # 1. Whiten Play_Gray pixels (0xb4 -> pure white, black stays black)
+    grey = snap_ui_assets.pack_rgb565(180, 182, 180)
+    black = snap_ui_assets.pack_rgb565(0, 0, 0)
+    mid = snap_ui_assets.pack_rgb565(90, 90, 90)
+    out = struct.unpack("<3H", snap_ui_assets.whiten_pixels(struct.pack("<3H", grey, black, mid)))
+    assert snap_ui_assets.unpack_rgb565(out[0]) == (255, 255, 255)
+    assert snap_ui_assets.unpack_rgb565(out[1]) == (0, 0, 0)
+    assert all(120 <= c <= 135 for c in snap_ui_assets.unpack_rgb565(out[2]))
+
+    # 2. Tint red camera: red stroke -> target colour, white digit & black bg preserved
+    red = snap_ui_assets.pack_rgb565(255, 0, 0)
+    white = snap_ui_assets.pack_rgb565(255, 255, 255)
+    tinted = struct.unpack("<3H", snap_ui_assets.tint_red_camera(struct.pack("<3H", red, white, black), 0x2995de))
+    assert snap_ui_assets.unpack_rgb565(tinted[0]) == snap_ui_assets.unpack_rgb565(snap_ui_assets.pack_rgb565(0x29, 0x95, 0xde))
+    assert tinted[1] == white
+    assert tinted[2] == black
+
+    # 3. 18x18 folded corner geometry (columns bottom-up)
+    sz = snap_ui_assets.EAR_SIZE
+    raw = snap_ui_assets.render_folded_corner(0xffff00, size=sz)
+    assert len(raw) == sz * sz * 2
+    px = struct.unpack(f"<{sz * sz}H", raw)
+    at = lambda x, y: snap_ui_assets.unpack_rgb565(px[x * sz + (sz - 1 - y)])
+    assert at(sz - 1, 0) == (0, 0, 0)      # top-right cut is black
+    assert at(0, 10) == (0, 0, 0)          # left 1px crease is black
+    assert at(5, sz - 1) == (0, 0, 0)      # bottom 1px crease is black
+    assert at(9, 9) == (0, 0, 0)           # diagonal crease is black
+    assert at(4, 13) == (255, 255, 0)      # flap interior is vivid yellow
+
+
+@pytest.mark.skipif(not _has_clang_or_cache(), reason="clang and HX_M4_CACHE unavailable")
+def test_snap_ui_emulation():
+    pytest.importorskip("unicorn")
+    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS, UC_HOOK_CODE
+    from unicorn.arm_const import (
+        UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
+        UC_ARM_REG_SP, UC_ARM_REG_LR,
+    )
+
+    at = 0x28e4a000
+    cam_base, ear_base = 581, 621
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "snap_ui.inc").write_text(f".equ SNAP_CAM_BASE, {cam_base}\n.equ SNAP_EAR_BASE, {ear_base}\n")
+        code, sym = m4asm.assemble_module(str(M4_DIR / "snap_ui_xl.s"), include=(d,))
+
+    stack, ret = 0x2001f000, 0x30000000
+    mgr, cc, fs_ctrl = 0x20010000, 0x20012000, 0x20013000
+    view, fb = 0x2812b5e8, 0x20014000
+    stubs = {
+        0x28d98c34: "SNAP_MANAGER", 0x28de958c: "SNAP_CURRENT", 0x28de8dbc: "SNAP_COLOUR_OF",
+        0x28d98c24: "CC_GET", 0x28dec71c: "CC_VALUE", 0x28d98cb4: "FS_CTRL", 0x28e25c70: "GET_VALUE",
+        0x28e2ad40: "WLOCK", 0x28e2adf0: "WUNLOCK",
+        0x28e2af58: "IMG_INIT", 0x28e2ae50: "IMG_POS", 0x28e2ae18: "IMG_ANCHOR",
+        0x28e2afa8: "IMG_VIS", 0x28e2ade0: "IMG_SET", 0x28e2ad70: "IMG_ERASE", 0x28e2b000: "IMG_DRAW",
+    }
+    st = {"cur": 0, "colours": [5, 8, 0, 1], "stomp_mode": 1, "snap_edits": 0, "calls": []}
+
+    u = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+    for base, size in ((0x28d00000, 0x200000), (0x28100000, 0x100000), (0x20000000, 0x20000), (ret, 0x1000)):
+        u.mem_map(base, size)
+    u.mem_write(at, code)
+    for a in stubs:
+        u.mem_write(a, b"\x70\x47")
+    u.mem_write(ret, b"\x00\xbf")
+
+    def hook(uc, addr, size, _):
+        name = stubs.get(addr)
+        if not name:
+            return
+        r0, r1, r2, r3 = (uc.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3))
+        st["calls"].append((name, r0, r1, r2, r3))
+        if name == "SNAP_MANAGER":
+            uc.reg_write(UC_ARM_REG_R0, mgr)
+        elif name == "SNAP_CURRENT":
+            uc.reg_write(UC_ARM_REG_R0, st["cur"])
+        elif name == "SNAP_COLOUR_OF":
+            uc.reg_write(UC_ARM_REG_R0, st["colours"][r1] if r1 < 4 else 0)
+        elif name == "CC_GET":
+            uc.reg_write(UC_ARM_REG_R0, cc)
+        elif name == "CC_VALUE":
+            val = uc.mem_read(r0 + 0x84 + 7 * r1 + r2, 1)[0]
+            uc.reg_write(UC_ARM_REG_R0, val)
+        elif name == "FS_CTRL":
+            uc.reg_write(UC_ARM_REG_R0, fs_ctrl)
+        elif name == "GET_VALUE":
+            if r0 == 0x13:
+                uc.mem_write(r1 + 4, struct.pack("<I", st["stomp_mode"]))
+                uc.reg_write(UC_ARM_REG_R0, 0)
+            elif r0 == 0x49:
+                uc.mem_write(r1 + 4, struct.pack("<I", st["snap_edits"]))
+                uc.reg_write(UC_ARM_REG_R0, 0)
+            else:
+                uc.reg_write(UC_ARM_REG_R0, 0xfffffffd)
+        elif name == "IMG_INIT":
+            uc.mem_write(r0 + 0x20, struct.pack("<I", r1))
+        elif name == "IMG_POS":
+            uc.mem_write(r0 + 0x0c, struct.pack("<II", r1, r2))
+            node = struct.unpack("<I", uc.mem_read(r0 + 0x20, 4))[0]
+            if node:
+                uc.mem_write(node + 0x24, b"\x01")
+        elif name == "IMG_VIS":
+            uc.mem_write(r0 + 0x1d, bytes([r1]))
+            node = struct.unpack("<I", uc.mem_read(r0 + 0x20, 4))[0]
+            if node:
+                uc.mem_write(node + 0x24, b"\x01")
+        elif name == "IMG_SET":
+            uc.mem_write(r0, struct.pack("<I", r1))
+            node = struct.unpack("<I", uc.mem_read(r0 + 0x20, 4))[0]
+            if node:
+                uc.mem_write(node + 0x24, b"\x01")
+        elif name == "IMG_DRAW":
+            node = struct.unpack("<I", uc.mem_read(r2 + 0x20, 4))[0]
+            if node:
+                uc.mem_write(node + 0x24, b"\x00")
+
+    u.hook_add(UC_HOOK_CODE, hook, begin=0x28d00000, end=0x28efffff)
+
+    def call(fn, *args):
+        st["calls"].clear()
+        for r, v in zip((UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3), args):
+            u.reg_write(r, v)
+        u.reg_write(UC_ARM_REG_SP, stack)
+        u.reg_write(UC_ARM_REG_LR, ret | 1)
+        u.emu_start((at + sym[fn]) | 1, ret, count=500000)
+        return u.reg_read(UC_ARM_REG_R0)
+
+    # Configure 3 Command Center Snapshot switches across 4 snapshots in manager:
+    #   FS1 (slot 6): fixed Snap 1 (3 in all snapshots)
+    #   FS2 (slot 7): 2-snap cycle {Snap 1, Snap 2} (Snap 1->4, Snap 2->3, Snap 3->3, Snap 4->3)
+    #   FS3 (slot 8): 3-snap cycle {Snap 1, Snap 2, Snap 3} (Snap 1->4, Snap 2->5, Snap 3->3, Snap 4->3)
+    u.mem_write(mgr + 0xa02, bytes([3]))
+    fs_table = {
+        0: [(6, 3), (7, 4), (8, 4)],
+        1: [(6, 3), (7, 3), (8, 5)],
+        2: [(6, 3), (7, 3), (8, 3)],
+        3: [(6, 3), (7, 3), (8, 3)],
+    }
+    for s, entries in fs_table.items():
+        for idx, (slot, press) in enumerate(entries):
+            base = mgr + 0x0c + 0x278 * s + 0x1e8 + 9 * idx
+            u.mem_write(base, bytes([slot, 0, 0, press, 0, 0, 0, 0, 0]))
+
+    def set_live_snap(s):
+        st["cur"] = s
+        for slot in (6, 7, 8):
+            u.mem_write(cc + 0x74 + slot, bytes([15]))  # CC_SNAPSHOT
+        for slot, press in fs_table[s]:
+            u.mem_write(cc + 0x84 + 7 * slot + 2, bytes([press]))
+
+    # 1. snap_press_hook: fixed stays stock; 2-snap and 3-snap cycles return active snapshot (cur + 3)
+    set_live_snap(0)
+    assert call("snap_press_hook", cc, 6, 2) == 3  # fixed Snap 1, active Snap 1
+    assert call("snap_press_hook", cc, 7, 2) == 3  # 2-snap cycle (live Press=4 -> returns 3 LIT!)
+    assert call("snap_press_hook", cc, 8, 2) == 3  # 3-snap cycle (live Press=4 -> returns 3 LIT!)
+
+    set_live_snap(1)
+    assert call("snap_press_hook", cc, 6, 2) == 3  # fixed Snap 1 stays dim on Snap 2
+    assert call("snap_press_hook", cc, 7, 2) == 4  # 2-snap cycle (live Press=3 -> returns 4 LIT!)
+    assert call("snap_press_hook", cc, 8, 2) == 4  # 3-snap cycle (live Press=5 -> returns 4 LIT!)
+
+    set_live_snap(2)
+    assert call("snap_press_hook", cc, 7, 2) == 3  # outside {1,2} cycle -> dim on next (Snap 1)
+    assert call("snap_press_hook", cc, 8, 2) == 5  # inside {1,2,3} cycle -> returns 5 LIT!
+
+    # 2. Constructor initializes 6 hidden folded-corner widgets
+    call("snap_ui_ctor")
+    assert sum(1 for c in st["calls"] if c[0] == "IMG_INIT") == 6
+    assert sum(1 for c in st["calls"] if c[0] == "IMG_ANCHOR" and c[2] == 6) == 6
+    assert sum(1 for c in st["calls"] if c[0] == "IMG_VIS" and c[2] == 0) == 6
+
+    # Set up stock box widgets (visible, stock 6-switch positions) and Stomp mode (0)
+    u.mem_write(fs_ctrl + 0x4d, b"\x00")
+    xs = (3, 109, 215, 3, 109, 215)
+    ys = (150, 150, 150, 74, 74, 74)
+    for k in range(6):
+        b = view + 0x60 + 0x24 * k
+        u.mem_write(b + 0x0c, struct.pack("<II", xs[k], ys[k]))
+        u.mem_write(b + 0x1d, b"\x01")
+    u.mem_write(view + 0x14, struct.pack("<I", 416))  # stock Icon_Snapshot1
+
+    # 3. Pre-paint + post-paint on Snap 1 (Yellow=5): camera tinted, FS2 & FS3 corners in Snap 2 colour (Blue=8)
+    set_live_snap(0)
+    call("snap_ui_before", fb, view)
+    icon_sets = [(c[0], c[1], c[2]) for c in st["calls"] if c[0] == "IMG_SET" and c[1] == view + 0x14]
+    assert icon_sets == [("IMG_SET", view + 0x14, cam_base + (5 - 1) * 4 + 0)]
+    ears_base = at + sym["snap_ears"]
+    ear1, ear2 = ears_base + 1 * 0x4c, ears_base + 2 * 0x4c
+    assert struct.unpack("<II", u.mem_read(ear1 + 0x0c, 8)) == (109 + 102 - 18, 150)
+    assert struct.unpack("<II", u.mem_read(ear2 + 0x0c, 8)) == (215 + 102 - 18, 150)
+    assert struct.unpack("<I", u.mem_read(ear1, 4))[0] == ear_base + (8 - 1)
+    assert struct.unpack("<I", u.mem_read(ear2, 4))[0] == ear_base + (8 - 1)
+    assert u.mem_read(ears_base + 0x1d, 1) == b"\x00"  # FS1 fixed: hidden
+    assert u.mem_read(ear1 + 0x1d, 1) == b"\x01"       # FS2 cycle: visible
+    assert u.mem_read(ear2 + 0x1d, 1) == b"\x01"       # FS3 cycle: visible
+    call("snap_ui_after", fb, view)
+    drawn = [c[3] for c in st["calls"] if c[0] == "IMG_DRAW"]
+    assert drawn == [ear1, ear2]
+
+    # Idle frame: zero camera IMG_SET and zero ear redraws
+    call("snap_ui_before", fb, view)
+    assert not any(c[0] in ("IMG_SET", "IMG_ERASE") for c in st["calls"])
+    call("snap_ui_after", fb, view)
+    assert not any(c[0] == "IMG_DRAW" for c in st["calls"])
+
+    # Dirty propagation: stock redrawing box 1 marks ear 1 dirty and redraws it
+    u.mem_write(view + 0x138 + 1 * 0x28 + 0x24, b"\x01")
+    call("snap_ui_before", fb, view)
+    u.mem_write(view + 0x138 + 1 * 0x28 + 0x24, b"\x00")
+    call("snap_ui_after", fb, view)
+    assert [c[3] for c in st["calls"] if c[0] == "IMG_DRAW"] == [ear1]
+
+    # Switch to Snap 3 (Auto colour 0) with Snapshot Edits = Discard (1): restores stock Icon_Snapshot3Red (79),
+    # FS3's next snapshot is Snap 1 (Yellow=5), FS2's box shows Snap 1 so its next is Snap 2 (Blue=8)
+    st["snap_edits"] = 1
+    set_live_snap(2)
+    call("snap_ui_before", fb, view)
+    assert struct.unpack("<I", u.mem_read(view + 0x14, 4))[0] == 79
+    assert struct.unpack("<I", u.mem_read(ear2, 4))[0] == ear_base + (5 - 1)
+    assert struct.unpack("<I", u.mem_read(ear1, 4))[0] == ear_base + (8 - 1)
+
+    # Switch to Snapshot mode (mode=2): hides all corners and marks box nodes dirty
+    u.mem_write(fs_ctrl + 0x4d, b"\x02")
+    call("snap_ui_before", fb, view)
+    assert u.mem_read(ear1 + 0x1d, 1) == b"\x00"
+    assert u.mem_read(ear2 + 0x1d, 1) == b"\x00"
+    assert u.mem_read(view + 0x138 + 1 * 0x28 + 0x24, 1) == b"\x01"
+    assert u.mem_read(view + 0x138 + 2 * 0x28 + 0x24, 1) == b"\x01"
+
+    # 4-Switch Stomp mode (GET_VALUE(0x13) == 0): uses 121 px box width
+    u.mem_write(fs_ctrl + 0x4d, b"\x00")
+    st["stomp_mode"] = 0
+    call("snap_ui_before", fb, view)
+    assert struct.unpack("<II", u.mem_read(ear1 + 0x0c, 8)) == (109 + 121 - 18, 150)
+
 

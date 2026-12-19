@@ -11,8 +11,9 @@
 .syntax unified
 .thumb
 
-.equ BPM_DOTS,        18            @ rectangles: 9 per dot
-.equ BPM_DOT_TOP,     237           @ dots' top (y counts up from the bottom)
+.equ BPM_DOTS,        8             @ rectangles: 4 per 14 px dot (Left + Right)
+.equ BPM_DOT_R_X,     242           @ Right dot x0 (242..255, left of snapshot camera)
+.equ BPM_DOT_R_TOP,   229           @ Right dot top (aligned with preset number 01A)
 .equ SHOW_MS,         1000          @ wait 1 s after first main-view paint, then repaint until 1.5 s (boot bar fix)
 
 .equ SETTING_BPM_FONT,         0xce
@@ -329,6 +330,8 @@ bpm_before:                         @ before main view paint: read settings, for
     movs r1, #SETTING_BPM_FONT_MAX
     movs r2, #SETTING_BPM_FONT_DEFAULT
     bl bpm_setting_get
+    adr.w r1, bpm_data
+    strb r0, [r1, #20]              @ remember Font Size index 0..4 for per-font dot alignment
     adr.w r1, bpm_fonts
     ldrb r5, [r1, r0]
     and r0, r9, #3
@@ -379,10 +382,24 @@ bpm_dotplace:
     ldrb r0, [r5, #4]
     tst r0, r9
     beq bpm_dothide
+    cmp r0, #1
+    bne bpm_dotright
+    adr.w r1, bpm_data
+    ldrb r1, [r1, #20]              @ Font Size index 0..4
+    adr.w r2, bpm_dot_lpos
+    add.w r2, r2, r1, lsl #1
+    ldrb r1, [r2, #0]               @ left_x for this font
+    ldrb r2, [r2, #1]               @ dot_top for this font
+    b bpm_dotxy
+bpm_dotright:
+    movs r1, #BPM_DOT_R_X
+    movs r2, #BPM_DOT_R_TOP
+bpm_dotxy:
+    ldrb r3, [r5, #0]               @ dx inside 14x14 circle
+    add r1, r3
+    ldrb r3, [r5, #1]               @ dy below dot_top
+    subs r2, r2, r3
     mov r0, r7
-    ldrb r1, [r5, #0]
-    ldrb r2, [r5, #1]
-    rsb.w r2, r2, #BPM_DOT_TOP
     ldr r3, =BPM_R_POS
     blx r3
     mov r0, r7
@@ -570,28 +587,25 @@ bpm_colours:                        @ White, Gray, Red, Orange, Yellow, Green, C
 bpm_fonts:                          @ XL (35 Bold), L (41 Lite), M (28 Bold), S (21 Reg), Off
     .byte 4, 5, 2, 1, 0
 .balign 4
-bpm_dotshape:                       @ x, y below BPM_DOT_TOP, w, h, Dot Position bit (1=left, 2=right), 0
-    .byte 80, 0, 8, 30, 1, 0
-    .byte 77, 1, 14, 28, 1, 0
-    .byte 76, 2, 16, 26, 1, 0
-    .byte 74, 3, 20, 24, 1, 0
-    .byte 73, 4, 22, 22, 1, 0
-    .byte 72, 5, 24, 20, 1, 0
-    .byte 71, 7, 26, 16, 1, 0
-    .byte 70, 8, 28, 14, 1, 0
-    .byte 69, 11, 30, 8, 1, 0
-    .byte 232, 0, 8, 30, 2, 0
-    .byte 229, 1, 14, 28, 2, 0
-    .byte 228, 2, 16, 26, 2, 0
-    .byte 226, 3, 20, 24, 2, 0
-    .byte 225, 4, 22, 22, 2, 0
-    .byte 224, 5, 24, 20, 2, 0
-    .byte 223, 7, 26, 16, 2, 0
-    .byte 222, 8, 28, 14, 2, 0
-    .byte 221, 11, 30, 8, 2, 0
+bpm_dot_lpos:                       @ per Font Size (0=XL, 1=L, 2=M, 3=S, 4=Off): (left_x, dot_top)
+    .byte 68, 229                   @ XL  (35 Bold):  x=68..81, y_top=11..24 (center 17.5)
+    .byte 64, 228                   @ L   (41 Lite):  x=64..77, y_top=12..25 (center 18.5)
+    .byte 52, 232                   @ M   (28 Bold):  x=52..65, y_top=8..21  (center 14.5)
+    .byte 42, 235                   @ S   (21 Reg):   x=42..55, y_top=5..18  (center 11.5)
+    .byte  8, 229                   @ Off (no text):  x=8..21,  y_top=11..24 (center 17.5)
 .balign 4
-bpm_data:                           @ +0 painted, +4 dot lit, +5 tapped red, +6 Tap LED on, +7 shown, +8 ms, +12 last turn, +16 period ms
-    .word 0, 0x01010000, 0, 0, 0
+bpm_dotshape:                       @ dx, dy below dot_top, w, h, Dot Position bit (1=left, 2=right), 0
+    .byte 4, 0,  6, 14, 1, 0        @ 14x14 Left dot
+    .byte 2, 1, 10, 12, 1, 0
+    .byte 1, 2, 12, 10, 1, 0
+    .byte 0, 4, 14,  6, 1, 0
+    .byte 4, 0,  6, 14, 2, 0        @ 14x14 Right dot
+    .byte 2, 1, 10, 12, 2, 0
+    .byte 1, 2, 12, 10, 2, 0
+    .byte 0, 4, 14,  6, 2, 0
+.balign 4
+bpm_data:                           @ +0 painted, +4 dot lit, +5 tapped red, +6 Tap LED on, +7 shown, +8 ms, +12 last turn, +16 period ms, +20 font_idx
+    .word 0, 0x01010000, 0, 0, 0, 1
 bpm_rings:                          @ 8 footswitch ring states (XL slots 0..7)
     .space 8
 bpm_text:

@@ -55,10 +55,10 @@ def test_sources_cover_the_build():
     assert all((ROOT / p).is_file() for p in listed)
     # every module the build's scripts import, and every file they open next to themselves
     need = {"tools/hxf.py", "tools/l6ia.py", "tools/l6ia_verify.py", "tools/patch_amp.py", "tools/kit_patch_amp.py",
-            "tools/m4asm.py", "tools/image_store.py", "tools/real_names_xl.py", "tools/xl_menu.py", "tools/patch_xl.py",
+            "tools/m4asm.py", "tools/image_store.py", "tools/real_names_xl.py", "tools/snap_ui_assets.py", "tools/xl_menu.py", "tools/patch_xl.py",
             "tools/sharc/nam_lite.py",
             "tools/sharc/nam_multi.py", "tools/sharc/nam_multi_kernel.asm",
-            "src/m4/nam_ui_xl.s", "src/m4/dsp_meter_xl.s", "src/m4/bpm_xl.s", "src/m4/vs_guard_xl.s",
+            "src/m4/nam_ui_xl.s", "src/m4/dsp_meter_xl.s", "src/m4/bpm_xl.s", "src/m4/snap_ui_xl.s", "src/m4/vs_guard_xl.s",
             "src/m4/menu/strip_xl.s", "src/m4/menu/virtual_settings_xl.s", "web/m4cache.json"}
     for d in ("tools", "tools/sharc"):
         for f in listed:
@@ -75,6 +75,6 @@ def test_sources_cover_the_build():
 
 def test_web_m4cache_matches_pinned_xl_md5():
     cache = json.loads((ROOT / "web/m4cache.json").read_text())
-    assert cache["md5"]["bpm+dsp_meter+nam_ui+real_names"] == js_object("BUILT_MD5")["HX_Stomp_XL"]
-    assert len(cache["md5"]) == 16
-    assert len(cache["modules"]) == 10
+    assert cache["md5"]["bpm+dsp_meter+nam_ui+real_names+snap_ui"] == js_object("BUILT_MD5")["HX_Stomp_XL"]
+    assert len(cache["md5"]) == 32
+    assert len(cache["modules"]) == 13
