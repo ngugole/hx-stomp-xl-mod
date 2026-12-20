@@ -1,17 +1,8 @@
-"""xl_menu.py - Global Settings sections for HX Stomp XL 3.80.0 (BPM Display & DSP Usage Display).
-
-Self-contained XL port of HXtra's Global Settings virtual-settings engine (wisemandenny, GPL-3.0) using the
-verified HX Stomp XL 3.80.0 addresses from stomp-dxl (fredbend, GPL-3.0).
-
-Adds up to two Global Settings categories after Displays (each 1 page, 3 settings):
-  - BPM Display (container 106):
-      - Font Size    (ID 0xce, bits 0..3):   XL / L / M / S / Off (default L)
-      - Color        (ID 0xcf, bits 4..7):   White / Gray / Red / Orange / Yellow / Green / Cyan / Blue / Purple / Tempo
-      - Dot Position (ID 0xd0, bits 8..11):  Left / Right / Both / Off (default Left)
-  - DSP Usage Display (container 107):
-      - DSP Total         (ID 0xe4, bits 8..11):  On / Off
-      - DSP Edit Blocks   (ID 0xe3, bits 4..7):   On / Off
-      - DSP Model Browser (ID 0xe5, bits 12..15): On / Off
+"""xl_menu.py - Global Settings sections for HX Stomp XL 3.80.0:
+  - Displays > Tap LED Color (ID 0xd4, container 106 bits 12..15): Red..White, Rainbow, Random
+  - BPM Display (container 106): Font Size (0xce), Color (0xcf), Dot Position (0xd0)
+  - DSP Usage Display (container 107): DSP Total (0xe4), DSP Edit Blocks (0xe3), DSP Model Browser (0xe5)
+  - Footswitches+ (container 108): MODE Switch (0xd1), Virtual FS (0xd2), Hold Time (0xd3)
 """
 import os
 import struct
@@ -91,6 +82,12 @@ class Section:
     settings: tuple
 
 
+TAP_COLOR_SETTING = Setting(
+    'tap_color', 0xd4, 106, 12, 4, b'Color\nTap LED',
+    (b'Red', b'DkOrange', b'LtOrange', b'Yellow', b'Green', b'Teal',
+     b'Blue', b'Violet', b'Pink', b'White', b'Rainbow', b'Random'),
+)
+
 BPM_SECTION = Section(
     title=b'BPM Display',
     icon_name=b'Icon_Tempo',
@@ -111,6 +108,19 @@ DSP_SECTION = Section(
         Setting('dsp_browser', 0xe5, 107, 12, 4, b'Browser\nDSP Model', (b'On', b'Off')),
     ),
 )
+
+FS_SECTION = Section(
+    title=b'Footswitches+',
+    icon_name=b'Icon_Footswitches',
+    settings=(
+        Setting('mode_sw', 0xd1, 108, 0, 4, b'Switch\nMODE', (b'Stock', b'Preset +/-', b'Snap +/-'), default=0),
+        Setting('vfs_on', 0xd2, 108, 4, 4, b'FS9-FS14\nVirtual FS', (b'On', b'Off'), default=0),
+        Setting('hold_time', 0xd3, 108, 8, 4, b'Time\nHold', (b'0.4 s', b'0.5 s', b'0.6 s', b'0.8 s', b'1.0 s'), default=2),
+    ),
+)
+
+DISPLAYS_TABLE = 0x28e41bdc                 # stock Displays page: [0x19 LED Brightness, 0x1a Tap Tempo LED, 0x17e Empty]
+DISPLAYS_STOCK = struct.pack('<3H', 0x19, 0x1a, EMPTY_SLOT)
 
 
 class Asm:
@@ -255,14 +265,16 @@ def _assemble_menu_module(filename, inc):
         return m4asm.assemble_module(src, include=(d,))
 
 
-def add_menu(e0, segs, cave_va, cave_buf, e7, e8, bpm=True, dsp_meter=True, log=print):
-    """Add enabled Global Settings sections (BPM Display and/or DSP Usage Display) to Entry 0 and Entries 7/8.
-    Mutates e0 and cave_buf in place; returns updated (e7, e8)."""
+def add_menu(e0, segs, cave_va, cave_buf, e7, e8, bpm=True, dsp_meter=True, fs_plus=True, log=print):
+    """Add enabled Global Settings sections (BPM Display, DSP Usage Display, Footswitches+, and Displays > Tap LED Color)
+    to Entry 0 and Entries 7/8. Mutates e0 and cave_buf in place; returns updated (e7, e8)."""
     sections = []
     if bpm:
         sections.append(BPM_SECTION)
     if dsp_meter:
         sections.append(DSP_SECTION)
+    if fs_plus:
+        sections.append(FS_SECTION)
     if not sections:
         return e7, e8
 
@@ -295,6 +307,9 @@ def add_menu(e0, segs, cave_va, cave_buf, e7, e8, bpm=True, dsp_meter=True, log=
         return at
 
     all_settings = [s for sec in sections for s in sec.settings]
+    if bpm:
+        expect(DISPLAYS_TABLE, DISPLAYS_STOCK, 'stock Displays settings table')
+        all_settings.append(TAP_COLOR_SETTING)
 
     # 1. Virtual settings engine (virtual_settings_xl.s)
     tramps = {}
@@ -381,6 +396,9 @@ def add_menu(e0, segs, cave_va, cave_buf, e7, e8, bpm=True, dsp_meter=True, log=
         6 + i: cave_add(b''.join(struct.pack('<H', pid) for pid, _ in mine))
         for i, (_, mine) in enumerate(padded_secs)
     }
+    if bpm:
+        # Category 5 (Displays): keep LED Brightness (0x19) & Tap Tempo LED (0x1a), add Tap LED Color (0xd4) in slot 3
+        page_tables[5] = cave_add(struct.pack('<3H', 0x19, 0x1a, TAP_COLOR_SETTING.vid))
     values = {
         s.vid: (cave_add(b''.join(v.ljust(VALUE_LEN, b'\0') for v in s.values)), s.max, s.default)
         for s in all_settings

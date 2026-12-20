@@ -1,11 +1,11 @@
-@ vs_guard_xl.s - HX Stomp XL 3.80.0: keeps our virtual Global Settings containers (ID 106 = BPM Display,
-@ ID 107 = DSP Usage Display) intact when HX Edit imports a preset or pushes Global Settings over USB,
-@ while letting Global Settings Reset clear them. Adapted from stomp-dxl's src/m4/vs_guard.s (GPL-3.0).
+@ vs_guard_xl.s - HX Stomp XL 3.80.0: keeps our virtual Global Settings containers (ID 106 = BPM Display +
+@ Tap LED Color, ID 107 = DSP Usage Display, ID 108 = Footswitches+) intact when HX Edit imports a preset or
+@ pushes Global Settings over USB, while letting Global Settings Reset clear them. Adapted from stomp-dxl (GPL-3.0).
 .syntax unified
 .thumb
 
 .equ VG_RECORDS,     0x28461654     @ main-store records of 40 bytes: type +8, value +0xc
-.equ VG_COUNT,       2              @ containers 106 (BPM Display) and 107 (DSP Usage Display)
+.equ VG_COUNT,       3              @ containers 106 (BPM), 107 (DSP), 108 (Footswitches+)
 .equ VG_LOCK,        0x28461640     @ the settings store's mutex
 .equ VG_DIRTY,       0x2846164d     @ the main store's unsaved flag
 .equ VG_MLOCK,       0x28e2ae81
@@ -80,7 +80,7 @@ vg_tick:                            @ (): checks containers 106 & 107; restores 
 .global vg_usb
 vg_usb:                             @ replaces bl 0x28df00dc at 0x28e2238a: preserves containers 106 & 107 across USB write
     push {r4, r5, r6, r7, lr}
-    sub sp, #20                     @ +0 / +8 type, value per container; +16 result
+    sub sp, #28                     @ +0 / +8 / +16 type, value per container; +24 result
     mov r4, r0
     mov r5, r1
     mov r6, r2
@@ -103,7 +103,7 @@ vg_usb:                             @ replaces bl 0x28df00dc at 0x28e2238a: pres
     mov r3, r7
     ldr r12, =VG_USB_STOCK
     blx r12
-    str r0, [sp, #16]
+    str r0, [sp, #24]
     ldr r0, =VG_LOCK
     ldr r3, =VG_MLOCK
     blx r3
@@ -136,8 +136,8 @@ vg_usb:                             @ replaces bl 0x28df00dc at 0x28e2238a: pres
 5:  ldr r0, =VG_LOCK
     ldr r3, =VG_MUNLOCK
     blx r3
-    ldr r0, [sp, #16]
-    add sp, #20
+    ldr r0, [sp, #24]
+    add sp, #28
     pop {r4, r5, r6, r7, pc}
 
 .thumb_func
@@ -156,7 +156,7 @@ vg_menu_reset:                      @ replaces bl 0x28e26754 at 0x28dd4db6: lets
 
 .ltorg
 vg_ids:
-    .byte 106, 107, 0, 0
+    .byte 106, 107, 108, 0
 .balign 4
 vg_data:
-    .space 12
+    .space 16

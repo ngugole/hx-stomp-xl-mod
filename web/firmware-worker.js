@@ -4,7 +4,7 @@
 // (no clang needed in the browser), then compares the result's MD5 with the
 // verified build pinned in tests/test_firmware.py / web/m4cache.json.
 //
-// Messages in:  { stock: ArrayBuffer, opts?: { namUi, dspMeter, bpm, snapUi, realNames } }
+// Messages in:  { stock: ArrayBuffer, opts?: { namUi, dspMeter, bpm, snapUi, fsPlus, realNames } }
 // Messages out: { type: "progress", step, of, text } | { type: "log", text }
 //               { type: "done", unit, file, bytes: ArrayBuffer, md5, pinned,
 //                 ram: { regions: [{ addr, label, bytes: ArrayBuffer }], checks } | { error } }
@@ -22,7 +22,7 @@ var STOCK_MD5 = {
 };
 var BUILT_MD5 = {
   "HX_Stomp": "a37659d04cf97218bd1c470c6519cdad",
-  "HX_Stomp_XL": "e70aa24ca319285dcc6ff6f76905005d",
+  "HX_Stomp_XL": "3a88022b3c4ded4e7acdc00742f462f1",
   "HX_Effects": "2efb98791581b67116ba82c5ecd30ea2",
 };
 
@@ -75,6 +75,7 @@ var SOURCES = [
   "src/m4/dsp_meter_xl.s",
   "src/m4/bpm_xl.s",
   "src/m4/snap_ui_xl.s",
+  "src/m4/fs_plus_xl.s",
   "src/m4/vs_guard_xl.s",
   "src/m4/menu/strip_xl.s",
   "src/m4/menu/virtual_settings_xl.s",
@@ -108,6 +109,7 @@ function xlComboKey(opts) {
   var parts = [];
   if (opts.bpm) parts.push("bpm");
   if (opts.dspMeter) parts.push("dsp_meter");
+  if (opts.fsPlus) parts.push("fs_plus");
   if (opts.namUi) parts.push("nam_ui");
   if (opts.realNames) parts.push("real_names");
   if (opts.snapUi) parts.push("snap_ui");
@@ -141,7 +143,7 @@ async function boot() {
 }
 
 async function build(stock, opts) {
-  opts = Object.assign({ namUi: true, dspMeter: true, bpm: true, snapUi: true, realNames: true }, opts || {});
+  opts = Object.assign({ namUi: true, dspMeter: true, bpm: true, snapUi: true, fsPlus: true, realNames: true }, opts || {});
   var of = 6;
   progress(1, of, "Loading the build tools (about 15 MB, once)…");
   var p = await boot();
@@ -184,8 +186,9 @@ async function build(stock, opts) {
       if (!opts.dspMeter) xlFlags.push("--no-dsp-meter");
       if (!opts.bpm) xlFlags.push("--no-bpm");
       if (!opts.snapUi) xlFlags.push("--no-snap-ui");
+      if (!opts.fsPlus) xlFlags.push("--no-fs-plus");
       if (!opts.realNames) xlFlags.push("--no-real-names");
-      if (xlFlags.length < 5) {
+      if (xlFlags.length < 6) {
         step(5, "Applying HX Stomp XL enhancements…",
              ["tools/patch_xl.py", "build/nam_lite.l6ia", "build/nam_lite_xl.l6ia"].concat(xlFlags));
         p.FS.unlink("/repo/build/nam_lite.l6ia");

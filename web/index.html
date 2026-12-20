@@ -292,10 +292,12 @@
         <small>Red Amp icon, header, knob accents and LED; clean Model 1–128 / Empty (normalized slider) and High Cut 2.0–20.0 kHz / Off.</small></span></label>
       <label><input type="checkbox" id="optDspMeter" checked><span><b>DSP Usage Display</b>
         <small>Per-block DSP % in Edit view, used/75 total, model browser costs, plus a dedicated Global Settings › DSP Usage Display section (protected from HX Edit).</small></span></label>
-      <label><input type="checkbox" id="optBpm" checked><span><b>BPM Display</b>
-        <small>Tempo at the top left of the Home screen with an optional beat dot synced to TAP, plus Global Settings › BPM Display (Font Size, Color, Dot Position).</small></span></label>
+      <label><input type="checkbox" id="optBpm" checked><span><b>BPM Display &amp; Tap LED Color</b>
+        <small>Tempo at the top left of the Home screen with a compact beat dot synced to TAP, Global Settings › BPM Display (Font Size, Color, Dot Position), plus Displays › Tap LED Color (Red–White, Rainbow, Random).</small></span></label>
       <label><input type="checkbox" id="optSnapUi" checked><span><b>Snapshot UI</b>
         <small>Lights up LED and box on snapshot-cycling switches, adds an 18 px folded corner in the next snapshot's colour, tints the top-right snapshot camera icon, and whitens White snapshot boxes.</small></span></label>
+      <label><input type="checkbox" id="optFsPlus" checked><span><b>Footswitches+ (MODE &amp; Virtual FS9–FS14)</b>
+        <small>Global Settings › Footswitches+: MODE Switch (Stock, Preset +/- or Snap +/- in Stomp mode; TAP/TUNER stays stock), Virtual FS9–FS14 on FS1–FS6 Hold (only on switches with a virtual assignment, with a bottom ON/OFF bar), and configurable Hold Time (0.4–1.0 s).</small></span></label>
       <label><input type="checkbox" id="optRealNames" checked><span><b>Real Block Names</b>
         <small>Renames amps, pedals and cabs to the real-world gear they are based on. 100% preset-compatible.</small></span></label>
     </div>
@@ -723,6 +725,7 @@ var LANG_NAMES = {
         dspMeter: $("optDspMeter").checked,
         bpm: $("optBpm").checked,
         snapUi: $("optSnapUi").checked,
+        fsPlus: $("optFsPlus").checked,
         realNames: $("optRealNames").checked,
       };
       worker.postMessage({ stock: buf, opts: opts }, [buf]);

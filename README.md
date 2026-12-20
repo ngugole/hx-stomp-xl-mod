@@ -2,7 +2,7 @@
 
 A curated, self-contained firmware mod for the **Line 6 HX Stomp XL (firmware 3.80.0)**, forked from [nocaseguy/hx-stomp-nam-lite](https://github.com/nocaseguy/hx-stomp-nam-lite).
 
-It combines **Neural Amp Modeler (NAM) A2 Lite** running natively on the SHARC DSP with five modular, toggleable **HX Stomp XL** UI and usability enhancements — keeping the stock 4-snapshot workflow, full **HX Edit** compatibility, and an untouched bootloader for safe recovery.
+It combines **Neural Amp Modeler (NAM) A2 Lite** running natively on the SHARC DSP with six modular, toggleable **HX Stomp XL** UI and usability enhancements — keeping the stock 4-snapshot workflow, full **HX Edit** compatibility, and an untouched bootloader for safe recovery.
 
 ![HX Stomp XL Home View with BPM Display and Snapshot UI](docs/images/home_snapshot_ui.png)
 
@@ -12,17 +12,18 @@ It combines **Neural Amp Modeler (NAM) A2 Lite** running natively on the SHARC D
 
 ## What's added over upstream `nocaseguy/hx-stomp-nam-lite`
 
-Upstream adds the ten-knob **NAM A2 Lite** DSP model (still supported unchanged for HX Stomp, HX Stomp XL, and HX Effects). On **HX Stomp XL 3.80.0**, this fork adds five independently toggleable enhancements (all enabled by default, toggleable via CLI flags or checkboxes in the browser builder):
+Upstream adds the ten-knob **NAM A2 Lite** DSP model (still supported unchanged for HX Stomp, HX Stomp XL, and HX Effects). On **HX Stomp XL 3.80.0**, this fork adds six independently toggleable enhancements (all enabled by default, toggleable via CLI flags or checkboxes in the browser builder):
 
 | Feature | CLI disable flag | Summary |
 |---|---|---|
 | **NAM A2 Lite Amp UI** | `--no-nam-ui` | Red Amp styling (chain icon, header, knob accents, LEDs), clean `Model 1..128 / Empty` slider, and `High Cut 2.0..20.0 kHz / Off`. |
 | **DSP Usage Display** | `--no-dsp-meter` | Per-block DSP `%` on the Edit view signal chain, `used/75` total budget readout, model browser costs, plus **Global Settings › DSP Usage Display**. |
-| **BPM Display** | `--no-bpm` | Top-left tempo readout with a compact `14×14 px` beat dot synced to the TAP ring and auto-centered per font size, plus **Global Settings › BPM Display**. |
+| **BPM Display & Tap LED Color** | `--no-bpm` | Top-left tempo readout with a compact `14×14 px` beat dot synced to the TAP ring, **Global Settings › BPM Display**, plus **Global Settings › Displays › Tap LED Color** (`Red`–`White`, `Rainbow`, `Random`). |
 | **Snapshot UI** | `--no-snap-ui` | Fixes LED + box lit state on snapshot-cycling footswitches, adds `18×18 px` next-snapshot folded corners in Stomp mode, colours the top-right snapshot camera icon, and whitens `White` snapshot boxes. |
+| **Footswitches+** | `--no-fs-plus` | **Global Settings › Footswitches+**: `MODE Switch` (`Stock`, `Preset +/-`, `Snap +/-` in Stomp mode; `TAP/TUNER` stays stock), `Virtual FS` (`FS9..FS14` on `FS1..FS6` Hold with bottom ON/OFF bar, zero latency on unassigned switches), and `Hold Time` (`0.4–1.0 s`). |
 | **Real Block Names** | `--no-real-names` | Renames 492 stock models (706 browser entries) to the real-world amps, pedals, and cabs they model. 100% preset-compatible. |
 
-All 32 feature combinations are precompiled into `web/m4cache.json` (zero clang required in the browser) and verified byte-for-byte with `l6ia_verify.py`.
+All 64 feature combinations are precompiled into `web/m4cache.json` (zero clang required in the browser) and verified byte-for-byte with `l6ia_verify.py`.
 
 ---
 
@@ -43,11 +44,11 @@ All 32 feature combinations are precompiled into `web/m4cache.json` (zero clang 
 
 ---
 
-### 2. BPM Display
+### 2. BPM Display & Tap LED Color
 
-- Displays the current **Preset or Global BPM** at the top left of the Home screen (appending `X` when synced to external MIDI clock), with a compact **`14×14 px` beat indicator dot** synced to the TAP footswitch ring (flashing red on tap, dimming between beats, and continuing to blink even if stock *Tap Tempo LED* is turned off).
+- Displays the current **Preset or Global BPM** at the top left of the Home screen (appending `X` when synced to external MIDI clock), with a compact **`14×14 px` beat indicator dot** synced to the TAP footswitch ring (flashing on tap, dimming between beats, and continuing to blink even if stock *Tap Tempo LED* is turned off).
 - The dot automatically aligns horizontally and vertically to the center of the BPM digits for every font size (`XL`, `L`, `M`, `S`, `Off`).
-- Adds a dedicated **Global Settings › BPM Display** section (`Font Size`, `Color`, `Dot Position: Left / Right / Both / Off`), also protected from HX Edit USB sync.
+- Adds **Global Settings › BPM Display** (`Font Size`, `Color`, `Dot Position: Left / Right / Both / Off`) and **Global Settings › Displays › Tap LED Color** (`Red`, `DkOrange`, `LtOrange`, `Yellow`, `Green`, `Teal`, `Blue`, `Violet`, `Pink`, `White`, `Rainbow`, `Random` — placed right beside stock `Tap Tempo LED`). External MIDI clock keeps the stock blue ring; setting `BPM Display › Color = Tempo` tracks the live Tap LED colour automatically. Both sections are protected from HX Edit USB sync.
 
 ---
 
@@ -64,7 +65,25 @@ All 32 feature combinations are precompiled into `web/m4cache.json` (zero clang 
 
 ---
 
-### 4. Real Block Names
+### 4. Footswitches+ (MODE Switch & Virtual FS9–FS14)
+
+Adds **Global Settings › Footswitches+** (container `108`, protected from HX Edit USB sync) with three settings and **zero two-switch combos**:
+
+- **`MODE Switch` (`Stock` / `Preset +/-` / `Snap +/-`, default `Stock`):**
+  - `Stock`: leaves the `MODE` switch 100% stock.
+  - `Preset +/-`: in Stomp mode, **Click** advances to the next preset (`Preset Up`) and **Hold** steps back (`Preset Down`).
+  - `Snap +/-`: in Stomp mode, **Click** advances to the next snapshot (`Snapshot Up`) and **Hold** steps back (`Snapshot Down`).
+  - `TAP/TUNER` stays 100% stock at all times.
+- **`Virtual FS` (`On` / `Off`, default `On`):**
+  - Hold on `FS1..FS6` in Stomp mode toggles virtual footswitches **`FS9..FS14`** (backed by standard `MIDI CC 20..25`, 100% preset- and HX Edit-compatible).
+  - **Zero latency on unassigned switches:** hold detection activates *only* on switches that actually have a block bypass or parameter assigned to `FS9..FS14` (and no Looper or Momentary). Every other switch fires instantaneously on press.
+  - In *Bypass Assign › MIDI In* and *Controller Assign › MIDI CC*, turning one click up jumps straight to `FS9` (`CC 20`) and displays `FS9..FS14` under the `FootswIn` label.
+  - On the Home screen, boxes with a virtual assignment display a clean **7 px ON/OFF indicator bar** at the bottom in the assigned block's category colour (solid when ON, hollow frame when OFF — see the `TS808` and `Deluxe Memory` boxes in the Home preview above).
+- **`Hold Time` (`0.4 s` / `0.5 s` / `0.6 s` / `0.8 s` / `1.0 s`, default `0.6 s`):** configurable hold threshold for `FS1..FS6`, `MODE`, and `TAP/TUNER`.
+
+---
+
+### 5. Real Block Names
 
 Renames **492 stock models** (706 model browser items) to the real-world amplifiers, overdrive/fuzz pedals, modulations, delays, reverbs, and cabinets they are based on (e.g. *Minotaur* → `Klon Centaur`, *Scream 808* → `TS808`, *Brit 2204* → `JCM800 2204`, *US Deluxe Nrm* → `Deluxe Rev Nrm`). Presets store numeric model IDs, so all existing presets and HX Edit transfers remain 100% compatible.
 
@@ -74,7 +93,7 @@ Renames **492 stock models** (706 model browser items) to the real-world amplifi
 
 | Device | Stock 3.80.0 firmware & MD5 | Features | RAM run |
 |---|---|---|---|
-| **HX Stomp XL** | `HX_Stomp_XL_v3.80.0_0x103966115.hxf`<br>`329e3a26d60d3de1988b6785fa833ee1` | **NAM A2 Lite** + all 5 XL enhancements above | Yes |
+| **HX Stomp XL** | `HX_Stomp_XL_v3.80.0_0x103966115.hxf`<br>`329e3a26d60d3de1988b6785fa833ee1` | **NAM A2 Lite** + all 6 XL enhancements above | Yes |
 | **HX Stomp** | `HX_Stomp_v3.80.0_0x103966115.hxf`<br>`a2cd8f4ae56f49415380270ebc484bf1` | **NAM A2 Lite** (upstream build, unchanged) | Yes |
 | **HX Effects** | `HX_Effects_v3.80.0_0xd97239907.hxf`<br>`7c2ebdf1bffb6bcc5f89dda97f91e40c` | **NAM A2 Lite** under *Distortion → Mono* (upstream build) | No |
 
@@ -89,7 +108,7 @@ Only firmware **3.80.0** is supported; the builder verifies the stock file's MD5
 Requirements: Python 3.10+ with `numpy` (`pip install numpy`), plus `clang` (Xcode Command Line Tools on macOS, or `clang` on Linux) when assembling Cortex-M4 modules from source — or point `HX_M4_CACHE=web/m4cache.json` to build without `clang`.
 
 ```sh
-# Full HX Stomp XL build (NAM A2 Lite + all 5 XL enhancements):
+# Full HX Stomp XL build (NAM A2 Lite + all 6 XL enhancements):
 python3 build.py path/to/HX_Stomp_XL_v3.80.0_0x103966115.hxf
 
 # Skip the ~2 min SHARC bit-exact simulator check for fast iteration:
@@ -97,13 +116,13 @@ python3 build.py path/to/HX_Stomp_XL_v3.80.0_0x103966115.hxf --no-check
 
 # Disable individual XL enhancements as desired:
 python3 build.py path/to/HX_Stomp_XL_v3.80.0_0x103966115.hxf \
-  --no-real-names --no-bpm --no-snap-ui --no-dsp-meter --no-nam-ui
+  --no-real-names --no-bpm --no-snap-ui --no-fs-plus --no-dsp-meter --no-nam-ui
 ```
 
 Output is written to `build/HX_Stomp_XL_v3.80.0_NAM_A2_Lite.hxf` and every archive/container checksum is verified with `tools/l6ia_verify.py`.
 
 Pinned default MD5s (`tests/test_firmware.py`):
-- **HX Stomp XL** (all 5 XL features enabled): `e70aa24ca319285dcc6ff6f76905005d`
+- **HX Stomp XL** (all 6 XL features enabled): `3a88022b3c4ded4e7acdc00742f462f1`
 - **HX Stomp** (upstream): `a37659d04cf97218bd1c470c6519cdad`
 - **HX Effects** (upstream): `2efb98791581b67116ba82c5ecd30ea2`
 
@@ -116,7 +135,7 @@ python3 -m http.server
 # Open http://localhost:8000/web/
 ```
 
-Drop your stock `.hxf`, toggle any of the 5 **HX Stomp XL features** checkboxes, and the page runs the repository's own Python tools in-browser via Pyodide using `web/m4cache.json`, checks the output MD5 against the 32 verified builds, and lets you either **Run from RAM** over WebUSB (Chrome/Edge) or download the `.hxf`.
+Drop your stock `.hxf`, toggle any of the 6 **HX Stomp XL features** checkboxes, and the page runs the repository's own Python tools in-browser via Pyodide using `web/m4cache.json`, checks the output MD5 against the 64 verified builds, and lets you either **Run from RAM** over WebUSB (Chrome/Edge) or download the `.hxf`.
 
 ---
 
@@ -207,16 +226,17 @@ python3 tools/make_m4cache.py path/to/HX_Stomp_XL_v3.80.0_0x103966115.hxf
 build.py                        One-step firmware builder for HX Stomp / XL / Effects
 src/m4/nam_ui_xl.s              XL NAM A2 Lite red Amp UI, Model & High Cut formatting
 src/m4/dsp_meter_xl.s           XL DSP Usage Display (Edit blocks %, used/75, browser costs)
-src/m4/bpm_xl.s                 XL BPM Display (tempo text + per-font centered 14 px beat dot)
+src/m4/bpm_xl.s                 XL BPM Display (tempo text + 14 px beat dot) & Displays > Tap LED Color
 src/m4/snap_ui_xl.s             XL Snapshot UI (cycling LED/box fix, 18 px corners, coloured camera)
-src/m4/vs_guard_xl.s            Protects virtual Global Settings containers 106 & 107 from HX Edit
+src/m4/fs_plus_xl.s             XL Footswitches+ (MODE Switch, Virtual FS9..FS14, Hold Time, Home bar)
+src/m4/vs_guard_xl.s            Protects virtual Global Settings containers 106, 107 & 108 from HX Edit
 src/m4/menu/                    XL Global Settings virtual-settings engine (strip + menu hooks)
 tools/patch_xl.py               Applies selected XL features and shared cave stubs to L6IA / .hxf
 tools/snap_ui_assets.py         Pure-Python white-box, tinted camera, and folded-corner generators
-tools/xl_menu.py                XL Global Settings builder (BPM Display & DSP Usage Display sections)
+tools/xl_menu.py                XL Global Settings builder (BPM Display, DSP Usage, Footswitches+, Tap LED Color)
 tools/real_names_xl.py          492 real-world model / browser names for XL 3.80.0
 tools/m4asm.py                  Cortex-M4 Thumb-2 assembler wrapper with HX_M4_CACHE support
-tools/make_m4cache.py           Builds & verifies web/m4cache.json across all 32 XL feature combos
+tools/make_m4cache.py           Builds & verifies web/m4cache.json across all 64 XL feature combos
 tools/preview_xl.py             Unicorn-driven 320x240 PC screen preview renderer
 tools/patch_amp.py, sharc/      Upstream NAM A2 Lite SHARC kernel, assembler, simulator, L6IA patcher
 tools/hxf.py, l6ia.py, hxf_ram.py   Container, checksum verification, and SDRAM live runner

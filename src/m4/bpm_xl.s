@@ -25,6 +25,10 @@
 .equ SETTING_BPM_DOT,          0xd0
 .equ SETTING_BPM_DOT_MAX,      3
 .equ SETTING_BPM_DOT_DEFAULT,  0
+.equ SETTING_TAP_COLOR,        0xd4
+.equ SETTING_TAP_COLOR_MAX,    11   @ 0..9 Red..White, 10 Rainbow, 11 Random
+.equ SETTING_TAP_COLOR_DEFAULT,0
+.equ TAP_RB_STEPS,             24
 
 @ HX Stomp XL 3.80.0 addresses (all Thumb + 1 for blx/bx where called)
 .equ BPM_HOME_CTOR,   0x28dccb99    @ main view constructor (bl at 0x28d99834)
@@ -34,6 +38,7 @@
 .equ BPM_REPAINT,     0x28dbb631    @ (list B, list A): XL main view is on list B -> (1, 0)
 .equ BPM_CLOCK,       0x28da93ad    @ () -> us clock
 .equ BPM_EXTRNL,      0x28d994cd    @ () -> Extrnl tempo flag
+.equ BPM_LED_COLOUR,  0x28dbb309    @ (led, 0xCCBBGGRR) -> set physical ring colour
 .equ BPM_BEAT_TURN,   0x281ce1b4    @ stock beat's last turn (us)
 .equ BPM_FS_FUNCS,    0x28128d6c    @ footswitch function bytes, stride 2 (slots 0..7; 1 = TAP)
 .equ BPM_TAP_CONT,    0x28d9eed9    @ tap core past prologue `push {r4, lr}; sub sp, #0x18` (0x28d9eed4)
@@ -134,6 +139,89 @@ bpm_tap_wrap:                       @ b.w from 0x28d9eed4 (push {r4, lr}; sub sp
     sub sp, #0x18
     ldr r12, =BPM_TAP_CONT
     bx r12
+
+.thumb_func
+.global bpm_tap_led_beat
+bpm_tap_led_beat:                   @ replaces bl LED_COLOUR at 0x28d9eddc (internal beat turn -> advances Rainbow/Random)
+    push {r4, r5, r6, lr}
+    mov r4, r0
+    mov r5, r1
+    movs r0, #1
+    bl tap_pick_colour              @ r0 = 0x00BBGGRR LED colour
+    and r5, r5, #0xff000000         @ keep top control byte (0xc0)
+    orr r1, r5, r0
+    mov r0, r4
+    ldr r3, =BPM_LED_COLOUR
+    blx r3
+    pop {r4, r5, r6, pc}
+
+.thumb_func
+.global bpm_tap_led_again
+bpm_tap_led_again:                  @ replaces bl LED_COLOUR at 0x28d9ee84 & 0x28d9f0f8 (tap / enable -> current colour)
+    push {r4, r5, r6, lr}
+    mov r4, r0
+    mov r5, r1
+    movs r0, #0
+    bl tap_pick_colour
+    and r5, r5, #0xff000000
+    orr r1, r5, r0
+    mov r0, r4
+    ldr r3, =BPM_LED_COLOUR
+    blx r3
+    pop {r4, r5, r6, pc}
+
+tap_pick_colour:                    @ (advance 0/1) -> r0 = 0x00BBGGRR LED colour; updates bpm_tap_rgb (0x00RRGGBB)
+    push {r4, r5, r6, lr}
+    mov r4, r0
+    movs r0, #SETTING_TAP_COLOR
+    movs r1, #SETTING_TAP_COLOR_MAX
+    movs r2, #SETTING_TAP_COLOR_DEFAULT
+    bl bpm_setting_get              @ 0..11
+    cmp r0, #10
+    blo 1f
+    adr.w r5, tap_state
+    cmp r0, #10
+    bne 2f
+    @ Rainbow: 24 smooth steps around the wheel
+    ldrb r1, [r5, #0]
+    cbz r4, 3f
+    adds r1, #1
+    cmp r1, #TAP_RB_STEPS
+    it hs
+    movhs r1, #0
+    strb r1, [r5, #0]
+3:  adr.w r2, tap_rb_texts
+    ldr.w r3, [r2, r1, lsl #2]
+    str r3, [r5, #8]                @ bpm_tap_rgb
+    adr.w r2, tap_rb_leds
+    ldr.w r0, [r2, r1, lsl #2]
+    pop {r4, r5, r6, pc}
+2:  @ Random: LCG step over 0..9 palette (never repeating previous colour)
+    ldrb r1, [r5, #1]
+    cbz r4, 4f
+    ldr r2, [r5, #4]
+    ldr r3, =1664525
+    mul r2, r2, r3
+    ldr r3, =1013904223
+    add r2, r3
+    str r2, [r5, #4]
+    lsrs r2, r2, #16
+    movs r3, #9
+    udiv r0, r2, r3
+    mls r2, r0, r3, r2              @ 0..8
+    cmp r2, r1
+    it hs
+    addhs r2, #1                    @ 0..9 != old r1
+    mov r1, r2
+    strb r1, [r5, #1]
+4:  mov r0, r1
+1:  adr.w r2, tap_texts
+    ldr.w r3, [r2, r0, lsl #2]
+    adr.w r5, tap_state
+    str r3, [r5, #8]                @ bpm_tap_rgb
+    adr.w r2, tap_leds
+    ldr.w r0, [r2, r0, lsl #2]
+    pop {r4, r5, r6, pc}
 
 .thumb_func
 bpm_written:                        @ r0 setting ID: repaint main view on Tempo Select / Global BPM / Preset BPM
@@ -342,9 +430,23 @@ bpm_before:                         @ before main view paint: read settings, for
     movs r1, #SETTING_BPM_COLOR_MAX
     movs r2, #SETTING_BPM_COLOR_DEFAULT
     bl bpm_setting_get
-    adr.w r1, bpm_colours
+    cmp r0, #9                      @ Color = Tempo: follow Global Settings > Displays > Tap LED Color
+    bne 1f
+    movs r0, #SETTING_TAP_COLOR
+    movs r1, #SETTING_TAP_COLOR_MAX
+    movs r2, #SETTING_TAP_COLOR_DEFAULT
+    bl bpm_setting_get
+    cmp r0, #10
+    blo 2f
+    adr.w r1, tap_state
+    ldr r6, [r1, #8]                @ live Rainbow / Random beat text RGB
+    b 3f
+2:  adr.w r1, tap_texts
     ldr.w r6, [r1, r0, lsl #2]
-    mov r0, r5
+    b 3f
+1:  adr.w r1, bpm_colours
+    ldr.w r6, [r1, r0, lsl #2]
+3:  mov r0, r5
     bl bpm_format
     adr.w r7, bpm_widget
     movs r1, #0
@@ -582,8 +684,24 @@ bpm_none:
 
 .ltorg
 .balign 4
-bpm_colours:                        @ White, Gray, Red, Orange, Yellow, Green, Cyan, Blue, Purple, Tempo (stock TAP red)
+bpm_colours:                        @ White, Gray, Red, Orange, Yellow, Green, Cyan, Blue, Purple, Tempo (dynamic)
     .word 0xffffff, 0xb1b1b1, 0xff0000, 0xff7f00, 0xffff00, 0x00ff00, 0x00ffff, 0x0080ff, 0xb000ff, 0xff0000
+tap_leds:                           @ Displays > Tap LED Color (0..9 Red..White), 0x00BBGGRR LED driver palette
+    .word 0x0300ff, 0x002dff, 0x00afd0, 0x00ff84, 0x00ff06, 0x80ff00, 0xff3200, 0xff0032, 0x2800ff, 0xceff6b
+tap_texts:                          @ matching screen RGB palette (0x00RRGGBB) for BPM Color = Tempo
+    .word 0xff0000, 0xff5a18, 0xf5911e, 0xead82f, 0x43ff40, 0x3cceb5, 0x0097e4, 0xb049db, 0xf12f91, 0xb1b1b1
+tap_rb_leds:                        @ 24 smooth Rainbow steps (0x00BBGGRR)
+    .word 0x0300ff, 0x020bff, 0x0217ff, 0x0122ff, 0x002dff, 0x0062e0
+    .word 0x0096c2, 0x00cba3, 0x00ff84, 0x00ff65, 0x00ff45, 0x00ff26
+    .word 0x00ff06, 0x40cc05, 0x809903, 0xbf6502, 0xff3200, 0xff260d
+    .word 0xff1919, 0xff0d26, 0xff0032, 0xc00065, 0x810099, 0x4200cc
+tap_rb_texts:                       @ 24 smooth Rainbow steps (0x00RRGGBB)
+    .word 0xff0000, 0xff1706, 0xff2d0c, 0xff4412, 0xff5a18, 0xfa7a1e
+    .word 0xf59924, 0xefb929, 0xead82f, 0xc0e233, 0x97ec38, 0x6df53c
+    .word 0x43ff40, 0x32e569, 0x22cb92, 0x11b1bb, 0x0097e4, 0x2c84e2
+    .word 0x5870e0, 0x845ddd, 0xb049db, 0xc437a4, 0xd8256e, 0xeb1237
+tap_state:                          @ +0 rainbow_idx, +1 random_idx, +4 lcg_seed, +8 live bpm_tap_rgb
+    .word 0, 0x12345678, 0xff0000
 bpm_fonts:                          @ XL (35 Bold), L (41 Lite), M (28 Bold), S (21 Reg), Off
     .byte 4, 5, 2, 1, 0
 .balign 4

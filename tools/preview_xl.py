@@ -151,7 +151,12 @@ class XLScreenEmulator:
         self.CC = 0x20012000
         self.FS_CTRL = 0x20013000
         self.FB_PTR = 0x20014000
+        self.CONTROLLERS = 0x20018000
+        self.TONE = 0x2001a000
         self.uc.mem_write(self.STOP, b"\x00\xbf")
+        # Clear 64 controller nodes to unused (0x40 at +0x44)
+        for i in range(64):
+            self.uc.mem_write(self.CONTROLLERS + 0xdc + i * 0x48 + 0x44, b"\x40")
 
         self.fb = Image.new("RGB", (W, H), (0, 0, 0))
         self.draw = ImageDraw.Draw(self.fb)
@@ -170,6 +175,10 @@ class XLScreenEmulator:
         self.bpm_color = 0                # White
         self.bpm_dot = 0                  # Left
         self.bpm_dot_lit = True
+        self.tap_color = 0                # Red
+        self.vfs_on = 0                   # 0 = On
+        self.hold_time = 2                # 0.6 s
+        self.vfs_blocks = {}              # block_idx -> (cat, bypassed)
 
         self._install_stubs()
 
@@ -190,6 +199,12 @@ class XLScreenEmulator:
             0x28d98c24: "CC_GET",
             0x28dec71c: "CC_VALUE",
             0x28d98cb4: "FS_CTRL",
+            0x28d98c1c: "CONTROLLERS",
+            0x28d95248: "TONE",
+            0x28e15514: "BLOCK_CAT",
+            0x28e0a824: "BYPASS_OF",
+            0x28e2ae80: "CTRL_LOCK",
+            0x28e2aef8: "CTRL_UNLOCK",
             0x28e25c70: "GET_VALUE",
             0x28d994cc: "EXTRNL",
             0x28df6284: "PRESET_CUR",
@@ -278,6 +293,20 @@ class XLScreenEmulator:
         elif name == "FS_CTRL":
             uc.mem_write(self.FS_CTRL + 0x4d, bytes([self.fs_mode]))
             uc.reg_write(UC_ARM_REG_R0, self.FS_CTRL)
+        elif name == "CONTROLLERS":
+            uc.reg_write(UC_ARM_REG_R0, self.CONTROLLERS)
+        elif name == "TONE":
+            uc.reg_write(UC_ARM_REG_R0, self.TONE)
+        elif name == "BLOCK_CAT":
+            cat = self.vfs_blocks.get(r1, (4, 0))[0]
+            uc.mem_write(r3, bytes([cat]))
+            uc.reg_write(UC_ARM_REG_R0, 0)
+        elif name == "BYPASS_OF":
+            byp = self.vfs_blocks.get(r1, (4, 0))[1]
+            uc.mem_write(r2, bytes([byp]))
+            uc.reg_write(UC_ARM_REG_R0, 0)
+        elif name in ("CTRL_LOCK", "CTRL_UNLOCK"):
+            pass
         elif name == "EXTRNL":
             uc.reg_write(UC_ARM_REG_R0, 0)
         elif name == "PRESET_CUR":
@@ -297,6 +326,9 @@ class XLScreenEmulator:
                 0xce: ("u", self.bpm_font),
                 0xcf: ("u", self.bpm_color),
                 0xd0: ("u", self.bpm_dot),
+                0xd2: ("u", self.vfs_on),
+                0xd3: ("u", self.hold_time),
+                0xd4: ("u", self.tap_color),
             }
             if r0 in vals:
                 kind, val = vals[r0]
@@ -536,8 +568,23 @@ class XLScreenEmulator:
             self._mark_node(t1["node"])
             self._mark_node(t2["node"])
 
+    def set_virtual_fs(self, assignments):
+        """Register Virtual FS9..FS14 bypass assignments: list of (fs_idx 0..5, block_idx, cat, bypassed)."""
+        for i in range(64):
+            self.uc.mem_write(self.CONTROLLERS + 0xdc + i * 0x48 + 0x44, b"\x40")
+        self.vfs_blocks.clear()
+        for idx, (k, blk, cat, byp) in enumerate(assignments):
+            n = self.CONTROLLERS + 0xdc + idx * 0x48
+            self.uc.mem_write(n, b"\0" * 0x48)
+            self.uc.mem_write(n + 0x10, bytes([0xb]))            # MIDI_CC_KIND
+            self.uc.mem_write(n + 0x14, struct.pack("<I", 20 + k))
+            self.uc.mem_write(n + 0x28, bytes([2]))              # bypass
+            self.uc.mem_write(n + 0x2c, struct.pack("<I", blk))
+            self.uc.mem_write(n + 0x44, b"\x00")
+            self.vfs_blocks[blk] = (cat, byp)
+
     def paint(self):
-        """Run the actual patched HOME_PAINT stub (bpm_before -> snap_ui_before -> HOME_PAINT -> afters)."""
+        """Run the actual patched HOME_PAINT stub (bpm_before -> snap_ui_before -> fs_ui_before -> HOME_PAINT -> afters)."""
         self._call(self.paint_va, self.FB_PTR, VIEW)
         return self.fb.copy()
 
@@ -747,6 +794,13 @@ def main():
         {"kind": "block", "img": "Play_Yellow", "txt_col": 0x000000, "lines": ("TS808",)},
         {"kind": "block", "img": "Play_GreenOff", "txt_col": 0x979797, "lines": ("Deluxe", "Memory")},
     ]
+    # Virtual FS assignments on Hold:
+    #   FS5 Hold -> FS13 (CC 24): Modulation block (cat 7, blue) ON
+    #   FS6 Hold -> FS14 (CC 25): Reverb block (cat 9, orange) OFF
+    emu.set_virtual_fs([
+        (4, 10, 7, 0),
+        (5, 11, 9, 1),
+    ])
 
     scenes = [
         ("01_home_snap1_yellow.png", 0, "Snap 1 (Yellow) active: FS1 lit Yellow + Blue corner, Yellow camera"),
